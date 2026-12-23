@@ -7,8 +7,10 @@ import generated from '../standards.json' with { type: 'json' };
 import { handle, ISSUER } from './credentials.ts';
 import type { Env } from './credentials.ts';
 
-// Fetched on first use and cached for the isolate's lifetime; refetched when a
-// token names a key ID it doesn't have.
+// GitHub's public keys, which follow its key rotations by themselves: fetched
+// on first use, cached for up to 10 minutes, and fetched again sooner when a
+// token names a key ID that isn't in the cache (at most every 30 seconds).
+// These are jose's defaults.
 const jwks = createRemoteJWKSet(new URL(`${ISSUER}/.well-known/jwks`));
 const standards: ReadonlySet<string> = new Set(generated.hosts);
 
