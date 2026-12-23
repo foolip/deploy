@@ -35,7 +35,7 @@ jobs:
     steps:
     # ... checkout and build ...
     - uses: actions/upload-artifact@v7
-      if: github.ref == 'refs/heads/main'
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
       with:
         name: site
         path: dom.spec.whatwg.org   # whatwg/whatwg.org: whatwg.org and *.whatwg.org
@@ -44,7 +44,7 @@ jobs:
   deploy:
     name: Deploy
     needs: build
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     environment: production
     runs-on: ubuntu-24.04
     permissions:
@@ -63,9 +63,9 @@ only uploaded if they aren't there yet.
 The `production` environment's rules decide whether the deploy job runs at
 all: only from `main`, and only once a required reviewer approves it.
 spec-factory's `factory.py --update-settings` sets it up for the standards;
-whatwg/whatwg.org's is set up by hand. The `if:` skips the job for pull
-requests (whose `github.ref` is `refs/pull/…/merge`), which the environment
-would otherwise reject with a failure.
+whatwg/whatwg.org's is set up by hand. The `if:` limits the job to pushes to
+`main` (for whatwg/whatwg.org, also `repository_dispatch`), which is all sts
+accepts, so that pull requests and manual runs skip it instead of failing.
 
 By hand, with an R2 API token, from a checkout of this repository:
 
@@ -86,10 +86,10 @@ The Worker gives credentials only when all of these hold, by exact comparison
   with that name doesn't match);
 - the repository is `whatwg.org`, or a standard: its `standard` custom
   property is true (the token's `repo_property_standard` claim is `"true"`);
-- the ref is the branch `refs/heads/main`, and the event is `push` or
-  `workflow_dispatch`, or for whatwg/whatwg.org also `repository_dispatch`
-  (which whatwg/sg sends it), never `pull_request_target`, whose runs also
-  have the ref `main`;
+- the ref is the branch `refs/heads/main`, and the event is `push` (re-running
+  its run keeps the event), or for whatwg/whatwg.org also `repository_dispatch`
+  (which whatwg/sg sends it when it changes); not `workflow_dispatch`, and
+  never `pull_request_target`, whose runs also have the ref `main`;
 - the workflow is `.github/workflows/build.yml` from that repository's `main`,
   and the job is in it, not in a reusable workflow it calls (if the token has
   a `job_workflow_ref`, it equals the `workflow_ref`);
@@ -120,11 +120,10 @@ pull requests with a review, no force pushes, and the `Test` check required
 `action/`).
 
 Two things that a `main`-only rule doesn't stop, which the environment's
-required reviewers do: anyone with write access can run `build.yml` on `main`
-by hand (`workflow_dispatch`, or whatwg/whatwg.org's `repository_dispatch`),
-or re-run an old run of it, which deploys that old commit again. Neither
-needs a merge, but both wait for a reviewer's approval. The workflows don't
-use the dispatch inputs or payload.
+required reviewers do: anyone with write access can re-run an old `push` run,
+which deploys that old commit again, or send whatwg/whatwg.org a
+`repository_dispatch`. Neither needs a merge, but both wait for a reviewer's
+approval. whatwg/whatwg.org's workflow doesn't use the dispatch's payload.
 
 The hostnames follow from the repository: a standard's `whatwg/<name>` can only
 write `<name>.spec.whatwg.org/`. whatwg/whatwg.org writes the fixed list of
@@ -211,6 +210,6 @@ To be verified on the real account, before going live:
   outside it with any S3 operation, in either direction: `PutObject`,
   `DeleteObject`, `DeleteObjects`, multipart uploads, and `CopyObject` (whose
   source is another key);
-- what the token's claims look like for a real push, `workflow_dispatch` and
+- what the token's claims look like for a real `push` and
   `repository_dispatch` run: `repo_property_standard`, `environment` and
   `job_workflow_ref`.

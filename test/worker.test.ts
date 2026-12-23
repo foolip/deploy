@@ -129,11 +129,6 @@ describe('issues credentials', () => {
     assert.equal(calls[0]!.body.ttlSeconds, 3600);
   });
 
-  test('for workflow_dispatch on main', async () => {
-    const { request } = setup();
-    assert.equal((await request(await sign(claims({ event_name: 'workflow_dispatch' })))).status, 200);
-  });
-
   test('whatwg.org for repository_dispatch on main', async () => {
     const { request } = setup();
     const token = await sign(claims({ repository: 'whatwg/whatwg.org', event_name: 'repository_dispatch' }));
@@ -173,6 +168,7 @@ describe('refuses', () => {
     'a reusable workflow from another repository': { workflow_ref: 'evil/x/.github/workflows/build.yml@refs/heads/main' },
     'a self-hosted runner': { runner_environment: 'self-hosted' },
     'repository_dispatch for a standard': { event_name: 'repository_dispatch' },
+    'workflow_dispatch': { event_name: 'workflow_dispatch' },
     'a job in a reusable workflow from elsewhere': {
       job_workflow_ref: 'evil/x/.github/workflows/deploy.yml@refs/heads/main' },
     'a job in another workflow of the repository': {

@@ -26,10 +26,12 @@ const WORKFLOW = '.github/workflows/build.yml';
 // reviewers) GitHub enforces before the job runs. The other checks don't rely
 // on how the environment is configured.
 const ENVIRONMENT = 'production';
-// The events that deploy. pull_request_target is deliberately absent: its runs
-// have ref main too, but are triggered by pull requests. repository_dispatch
-// is only for whatwg/whatwg.org, which rebuilds when whatwg/sg changes.
-const EVENTS: readonly unknown[] = ['push', 'workflow_dispatch'];
+// The events that deploy: a push to main (re-running its run keeps the event).
+// repository_dispatch is only for whatwg/whatwg.org, which rebuilds when
+// whatwg/sg changes. Nothing else: a manual workflow_dispatch isn't needed, and
+// pull_request_target runs have ref main too, but are triggered by pull
+// requests.
+const EVENTS: readonly unknown[] = ['push'];
 const SITE_EVENTS: readonly unknown[] = [...EVENTS, 'repository_dispatch'];
 const PERMISSION = 'object-read-write';
 const SITE_REPOSITORY = 'whatwg.org';
