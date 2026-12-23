@@ -4,7 +4,8 @@
 //   whatwg/<name>        a standard: the artifact is the site
 //                        <name>.spec.whatwg.org
 //   whatwg/whatwg.org    the artifact's top-level directories are the sites,
-//                        named after their hosts (whatwg.org, n.whatwg.org, ...)
+//                        named after their hosts (whatwg.org, n.whatwg.org, ...),
+//                        which must all be ones the Worker gives it
 
 import path from 'node:path';
 import { ActionError } from './credentials.ts';
@@ -15,9 +16,6 @@ const SITE_REPOSITORY = 'whatwg.org';
 export interface Sites {
   // The directories to upload, each named after its host.
   directories: string[];
-  // What to ask sts for: the hosts for whatwg/whatwg.org, nothing for a
-  // standard (sts knows its host).
-  hosts?: string[];
 }
 
 export interface SitesDeps {
@@ -34,7 +32,7 @@ export function prepareSites(repository: string | undefined, artifact: string, d
   if (name === SITE_REPOSITORY) {
     const hosts = deps.listDirectories(artifact).sort();
     if (hosts.length === 0) throw new ActionError('The artifact has no directories (one per site, named after its host)');
-    return { directories: hosts.map(host => path.join(artifact, host)), hosts };
+    return { directories: hosts.map(host => path.join(artifact, host)) };
   }
   // upload.sh takes the host from the directory's name.
   const directory = path.join(path.dirname(artifact), `${name}.spec.whatwg.org`);

@@ -9,7 +9,7 @@ import { execFile as execFileCallback } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import { SignJWT, generateKeyPair, exportJWK, createLocalJWKSet } from 'jose';
 import type { CryptoKey, JWTVerifyGetKey } from 'jose';
-import { getCredentials, ActionError, AUDIENCE, DEFAULT_URL } from '../action/credentials.ts';
+import { getCredentials, checkUrl, ActionError, AUDIENCE, DEFAULT_URL } from '../action/credentials.ts';
 import type { CredentialsDeps } from '../action/credentials.ts';
 import { prepareSites } from '../action/sites.ts';
 import { deploy } from '../action/deploy.ts';
@@ -75,7 +75,7 @@ describe('getCredentials', () => {
     assert.equal(stsRequest.url, DEFAULT_URL);
     assert.equal(stsRequest.method, 'POST');
     assert.equal(stsRequest.headers.get('authorization'), 'Bearer oidc-token');
-    assert.equal(await stsRequest.text(), '');
+    assert.equal(stsRequest.body, null);
     assert.deepEqual(credentials, {
       accessKeyId: 'AK', secretAccessKey: 'SK', sessionToken: 'ST', endpoint: 'https://acct.r2.cloudflarestorage.com',
       prefixes: ['dom.spec.whatwg.org/'], expiresInSeconds: 3600,
@@ -83,10 +83,12 @@ describe('getCredentials', () => {
     assert.deepEqual(masked, ['oidc-token', 'SK', 'ST']);
   });
 
-  test('sends the hosts, if any', async () => {
-    const { deps, requests } = fakes({ sts: () => json(CREDENTIALS) });
-    await getCredentials(deps, ['whatwg.org', 'n.whatwg.org']);
-    assert.deepEqual(JSON.parse(await requests[1]!.text()), { hosts: ['whatwg.org', 'n.whatwg.org'] });
+  test('only talks to sts over https, or http to the local machine', () => {
+    checkUrl('https://sts.whatwg.workers.dev/');
+    checkUrl('http://127.0.0.1:1234/sts');
+    for (const url of ['http://sts.whatwg.workers.dev/', 'http://127.0.0.1.evil.example/', 'ftp://x/']) {
+      assert.throws(() => checkUrl(url), ActionError, url);
+    }
   });
 
   const failures: Record<string, [FakeOptions, RegExp]> = {
@@ -97,6 +99,10 @@ describe('getCredentials', () => {
                                           /HTTP 403.*only refs\/heads\/main deploys/],
     'when sts fails without JSON': [{ sts: () => new Response('Bad Gateway', { status: 502 }) }, /HTTP 502.*Bad Gateway/],
     'when a field is missing': [{ sts: () => json({ ...CREDENTIALS, sessionToken: undefined }) }, /sessionToken/],
+    'when a value has a line break': [{ sts: () => json({ ...CREDENTIALS, secretAccessKey: 'S\nK' }) }, /secretAccessKey/],
+    'when the prefixes aren\'t strings': [{ sts: () => json({ ...CREDENTIALS, prefixes: [1] }) }, /prefixes/],
+    'when GitHub\'s token has a line break': [{ token: 'a\n::stop-commands::x' }, /OIDC token/],
+    'when sts redirects': [{ sts: () => Response.redirect('https://evil.example/', 302) }, /HTTP 302/],
   };
   for (const [name, [options, message]] of Object.entries(failures)) {
     test(`fails ${name}`, async () => {
@@ -116,13 +122,12 @@ describe('prepareSites', () => {
     assert.deepEqual(renamed, [['/tmp/x/artifact', '/tmp/x/dom.spec.whatwg.org']]);
   });
 
-  test('whatwg.org\'s artifact has a directory per site, which sts is asked for', () => {
+  test('whatwg.org\'s artifact has a directory per site', () => {
     const sites = prepareSites('whatwg/whatwg.org', '/tmp/x/artifact', {
       listDirectories: () => ['whatwg.org', 'resources.whatwg.org', 'n.whatwg.org'], rename: () => assert.fail(),
     });
     assert.deepEqual(sites, {
       directories: ['/tmp/x/artifact/n.whatwg.org', '/tmp/x/artifact/resources.whatwg.org', '/tmp/x/artifact/whatwg.org'],
-      hosts: ['n.whatwg.org', 'resources.whatwg.org', 'whatwg.org'],
     });
   });
 
@@ -171,8 +176,8 @@ describe('deploy, with the Worker', () => {
       },
       log: () => {},
     };
-    const env = { ACCOUNT_ID: 'acct', API_TOKEN: 'api', PARENT_ACCESS_KEY_ID: 'parent', BUCKET: 'whatwg-sites',
-                  AUDIENCE: 'whatwg-sites', TTL_SECONDS: '3600' };
+    const env = { ACCOUNT_ID: '0123456789abcdef0123456789abcdef', API_TOKEN: 'api', PARENT_ACCESS_KEY_ID: 'parent',
+                  BUCKET: 'whatwg-sites', AUDIENCE: 'whatwg-sites', TTL_SECONDS: '900', SITE_TTL_SECONDS: '3600' };
     const { deps } = fakes({
       env: { GITHUB_REPOSITORY: repository }, token: githubToken(repository, overrides),
       sts: request => handle(request, env, workerDeps),
@@ -197,7 +202,7 @@ describe('deploy, with the Worker', () => {
     assert.deepEqual(uploads, [{
       args: ['--delete', path.join(dir, 'dom.spec.whatwg.org')],
       env: { AWS_ACCESS_KEY_ID: 'AK', AWS_SECRET_ACCESS_KEY: 'SK', AWS_SESSION_TOKEN: 'ST',
-             AWS_ENDPOINT_URL: 'https://acct.r2.cloudflarestorage.com' },
+             AWS_ENDPOINT_URL: 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com' },
     }]);
     fs.rmSync(dir, { recursive: true });
   });
@@ -207,18 +212,20 @@ describe('deploy, with the Worker', () => {
     for (const host of ['whatwg.org', 'n.whatwg.org']) fs.mkdirSync(path.join(dir, 'artifact', host), { recursive: true });
     const { promise, issued, uploads } = await run('whatwg/whatwg.org', path.join(dir, 'artifact'));
     await promise;
-    assert.deepEqual(issued, [['n.whatwg.org/', 'whatwg.org/']]);
+    assert.equal(issued.length, 1);
     assert.deepEqual(uploads[0]!.args, ['--delete', path.join(dir, 'artifact', 'n.whatwg.org'),
                                         path.join(dir, 'artifact', 'whatwg.org')]);
     fs.rmSync(dir, { recursive: true });
   });
 
-  test('whatwg.org can\'t upload a standard\'s site', async () => {
+  test('whatwg.org can\'t upload a site it doesn\'t own, and uploads nothing then', async () => {
     const dir = tempDir();
-    fs.mkdirSync(path.join(dir, 'artifact', 'dom.spec.whatwg.org'), { recursive: true });
-    const { promise, issued, uploads } = await run('whatwg/whatwg.org', path.join(dir, 'artifact'));
-    await assert.rejects(promise, /HTTP 403.*can't write dom\.spec\.whatwg\.org/);
-    assert.deepEqual([issued, uploads], [[], []]);
+    for (const host of ['whatwg.org', 'dom.spec.whatwg.org']) {
+      fs.mkdirSync(path.join(dir, 'artifact', host), { recursive: true });
+    }
+    const { promise, uploads } = await run('whatwg/whatwg.org', path.join(dir, 'artifact'));
+    await assert.rejects(promise, /don't cover: dom\.spec\.whatwg\.org/);
+    assert.deepEqual(uploads, []);
     fs.rmSync(dir, { recursive: true });
   });
 

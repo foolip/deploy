@@ -2,16 +2,17 @@ import { test, describe, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { SignJWT, generateKeyPair, exportJWK, createLocalJWKSet } from 'jose';
 import type { CryptoKey, JWTVerifyGetKey } from 'jose';
-import { handle, prefixesFor, ISSUER } from '../src/credentials.ts';
+import { handle, prefixesFor, ISSUER, SITE_HOSTS } from '../src/credentials.ts';
 import type { Claims, Deps } from '../src/credentials.ts';
 
 const ENV = {
-  ACCOUNT_ID: 'acct',
+  ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
   API_TOKEN: 'api-token',
   PARENT_ACCESS_KEY_ID: 'parent',
   BUCKET: 'whatwg-sites',
   AUDIENCE: 'whatwg-sites',
-  TTL_SECONDS: '3600',
+  TTL_SECONDS: '900',
+  SITE_TTL_SECONDS: '3600',
 };
 
 // Claims as GitHub sets them for a push to main in whatwg/fullscreen.
@@ -90,34 +91,27 @@ describe('issues credentials', () => {
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('cache-control'), 'no-store');
     assert.deepEqual(await response.json(), {
-      endpoint: 'https://acct.r2.cloudflarestorage.com',
+      endpoint: 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com',
       bucket: 'whatwg-sites',
       prefixes: ['fullscreen.spec.whatwg.org/'],
-      expiresInSeconds: 3600,
+      expiresInSeconds: 900,
       accessKeyId: 'AK',
       secretAccessKey: 'SK',
       sessionToken: 'ST',
     });
     assert.equal(calls.length, 1);
-    assert.equal(calls[0]!.url, 'https://api.cloudflare.com/client/v4/accounts/acct/r2/temp-access-credentials');
+    assert.equal(calls[0]!.url, 'https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/r2/temp-access-credentials');
     assert.equal(calls[0]!.init.headers.authorization, 'Bearer api-token');
     assert.deepEqual(calls[0]!.body, {
       bucket: 'whatwg-sites',
       parentAccessKeyId: 'parent',
       permission: 'object-read-write',
       prefixes: ['fullscreen.spec.whatwg.org/'],
-      ttlSeconds: 3600,
+      ttlSeconds: 900,
     });
     assert.equal(logs.length, 1);
     assert.deepEqual(logs[0]!.issued, ['fullscreen.spec.whatwg.org/']);
     assert.ok(!JSON.stringify(logs).includes('SK'), 'secrets are not logged');
-  });
-
-  test('a standard may also name its host', async () => {
-    const { calls, request } = setup();
-    const response = await request(await sign(claims()), { body: '{"hosts": ["fullscreen.spec.whatwg.org"]}' });
-    assert.equal(response.status, 200);
-    assert.deepEqual(calls[0]!.body.prefixes, ['fullscreen.spec.whatwg.org/']);
   });
 
   test('a new standard only needs its custom property', async () => {
@@ -126,22 +120,31 @@ describe('issues credentials', () => {
     assert.deepEqual(calls[0]!.body.prefixes, ['new-thing.spec.whatwg.org/']);
   });
 
-  test('whatwg.org gets the hosts it names (its directories)', async () => {
+  test('whatwg.org gets its fixed list of hosts, for longer', async () => {
     const { calls, request } = setup();
-    const hosts = ['whatwg.org', 'forums.whatwg.org', 'idea.whatwg.org', 'images.whatwg.org', 'lists.whatwg.org',
-                   'n.whatwg.org', 'resources.whatwg.org', 'spec.whatwg.org'];
-    const response = await request(await sign(claims({ repository: 'whatwg/whatwg.org' })),
-                                   { body: JSON.stringify({ hosts }) });
+    const response = await request(await sign(claims({ repository: 'whatwg/whatwg.org', repo_property_standard: 'false' })));
     assert.equal(response.status, 200);
-    assert.deepEqual(calls[0]!.body.prefixes, hosts.map(h => `${h}/`));
+    assert.deepEqual(calls[0]!.body.prefixes, ['whatwg.org/', 'forums.whatwg.org/', 'idea.whatwg.org/',
+      'images.whatwg.org/', 'lists.whatwg.org/', 'n.whatwg.org/', 'resources.whatwg.org/', 'spec.whatwg.org/']);
+    assert.equal(calls[0]!.body.ttlSeconds, 3600);
   });
 
-  for (const event of ['workflow_dispatch', 'repository_dispatch']) {
-    test(`for ${event} on main`, async () => {
-      const { request } = setup();
-      assert.equal((await request(await sign(claims({ event_name: event })))).status, 200);
-    });
-  }
+  test('for workflow_dispatch on main', async () => {
+    const { request } = setup();
+    assert.equal((await request(await sign(claims({ event_name: 'workflow_dispatch' })))).status, 200);
+  });
+
+  test('whatwg.org for repository_dispatch on main', async () => {
+    const { request } = setup();
+    const token = await sign(claims({ repository: 'whatwg/whatwg.org', event_name: 'repository_dispatch' }));
+    assert.equal((await request(token)).status, 200);
+  });
+
+  test('with job_workflow_ref equal to workflow_ref', async () => {
+    const { request } = setup();
+    const token = await sign(claims({ job_workflow_ref: 'whatwg/fullscreen/.github/workflows/build.yml@refs/heads/main' }));
+    assert.equal((await request(token)).status, 200);
+  });
 });
 
 describe('refuses', () => {
@@ -169,6 +172,11 @@ describe('refuses', () => {
     'a workflow from another branch': { workflow_ref: 'whatwg/fullscreen/.github/workflows/build.yml@refs/heads/evil' },
     'a reusable workflow from another repository': { workflow_ref: 'evil/x/.github/workflows/build.yml@refs/heads/main' },
     'a self-hosted runner': { runner_environment: 'self-hosted' },
+    'repository_dispatch for a standard': { event_name: 'repository_dispatch' },
+    'a job in a reusable workflow from elsewhere': {
+      job_workflow_ref: 'evil/x/.github/workflows/deploy.yml@refs/heads/main' },
+    'a job in another workflow of the repository': {
+      job_workflow_ref: 'whatwg/fullscreen/.github/workflows/other.yml@refs/heads/main' },
     'a job without an environment': { environment: undefined },
     'another environment': { environment: 'staging' },
     'an environment named like production': { environment: 'Production' },
@@ -184,36 +192,12 @@ describe('refuses', () => {
     });
   }
 
-  const badHosts = {
-    'a standard naming another standard': ['whatwg/fullscreen', { hosts: ['dom.spec.whatwg.org'] }],
-    'a standard naming its host and another': ['whatwg/fullscreen', { hosts: ['fullscreen.spec.whatwg.org', 'whatwg.org'] }],
-    'a standard naming no hosts': ['whatwg/fullscreen', { hosts: [] }],
-    'whatwg.org naming nothing': ['whatwg/whatwg.org', undefined],
-    'whatwg.org naming no hosts': ['whatwg/whatwg.org', { hosts: [] }],
-    'whatwg.org naming a standard': ['whatwg/whatwg.org', { hosts: ['whatwg.org', 'dom.spec.whatwg.org'] }],
-    'whatwg.org naming two levels down': ['whatwg/whatwg.org', { hosts: ['books.idea.whatwg.org'] }],
-    'whatwg.org naming another domain': ['whatwg/whatwg.org', { hosts: ['whatwg.org.evil.example'] }],
-    'whatwg.org naming a lookalike': ['whatwg/whatwg.org', { hosts: ['evilwhatwg.org'] }],
-    'whatwg.org naming a path': ['whatwg/whatwg.org', { hosts: ['whatwg.org/x'] }],
-    'whatwg.org naming with a slash': ['whatwg/whatwg.org', { hosts: ['whatwg.org/'] }],
-    'whatwg.org naming an empty host': ['whatwg/whatwg.org', { hosts: [''] }],
-    'whatwg.org naming uppercase': ['whatwg/whatwg.org', { hosts: ['WHATWG.org'] }],
-    'whatwg.org naming a host twice': ['whatwg/whatwg.org', { hosts: ['whatwg.org', 'whatwg.org'] }],
-    'whatwg.org naming a non-string': ['whatwg/whatwg.org', { hosts: [1] }],
-    'whatwg.org naming too many hosts': ['whatwg/whatwg.org', { hosts: Array.from({ length: 21 }, (_, i) => `h${i}.whatwg.org`) }],
-    'a body that isn\'t JSON': ['whatwg/whatwg.org', 'whatwg.org'],
-    'a body with other keys': ['whatwg/whatwg.org', { hosts: ['whatwg.org'], prefixes: [''] }],
-    'a body that is an array': ['whatwg/whatwg.org', ['whatwg.org']],
-  };
-  for (const [name, [repository, body]] of Object.entries(badHosts)) {
-    test(name, async () => {
-      const { calls, request } = setup();
-      const init = body === undefined ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) };
-      const response = await request(await sign(claims({ repository })), init);
-      assert.equal(response.status, 403);
-      assert.equal(calls.length, 0);
-    });
-  }
+  test('a request with a body', async () => {
+    const { calls, request } = setup();
+    const token = await sign(claims({ repository: 'whatwg/whatwg.org' }));
+    assert.equal((await request(token, { body: '{"hosts": ["dom.spec.whatwg.org"]}' })).status, 400);
+    assert.equal(calls.length, 0);
+  });
 
   const invalid: Record<string, SignOptions | (() => SignOptions)> = {
     'a token signed by another key': () => ({ signingKey: otherKey.privateKey }),
@@ -272,22 +256,38 @@ describe('failures', () => {
     assert.equal((await response.json()).accessKeyId, undefined);
   });
 
-  test('a missing secret gives 500, without calling the API', async () => {
-    const { calls } = setup();
-    const response = await handle(new Request('https://x/', { method: 'POST' }), { ...ENV, API_TOKEN: '' },
-      { jwks, fetch: async () => assert.fail(), log: () => {} });
-    assert.equal(response.status, 500);
-    assert.equal(calls.length, 0);
+  test('the Cloudflare API failing to answer gives 502', async () => {
+    const deps = { jwks, fetch: async () => { throw new TypeError('network'); }, log: () => {} };
+    const response = await handle(new Request('https://x/', {
+      method: 'POST', headers: { authorization: `Bearer ${await sign(claims())}` } }), ENV, deps);
+    assert.equal(response.status, 502);
   });
+
+  const misconfigured: Record<string, Partial<typeof ENV>> = {
+    'a missing secret': { API_TOKEN: '' },
+    'an account ID that isn\'t one': { ACCOUNT_ID: 'evil.example/x' },
+    'a TTL that isn\'t a number': { TTL_SECONDS: 'forever' },
+    'a TTL too short': { TTL_SECONDS: '10' },
+    'a TTL too long': { SITE_TTL_SECONDS: String(7 * 24 * 3600) },
+    'a fractional TTL': { TTL_SECONDS: '900.5' },
+  };
+  for (const [name, overrides] of Object.entries(misconfigured)) {
+    test(`${name} gives 500, without calling the API`, async () => {
+      const response = await handle(new Request('https://x/', { method: 'POST' }), { ...ENV, ...overrides },
+        { jwks, fetch: async () => assert.fail(), log: () => {} });
+      assert.equal(response.status, 500);
+    });
+  }
 });
 
 describe('prefixesFor', () => {
   test('only gives prefixes ending in a hostname and /', () => {
-    const cases: [string, string[] | undefined][] = [['whatwg/dom', undefined], ['whatwg/whatwg.org', ['whatwg.org', 'n.whatwg.org']]];
-    for (const [repository, hosts] of cases) {
-      for (const p of prefixesFor(claims({ repository }), hosts)) {
-        assert.match(p, /^([a-z0-9-]+\.)+[a-z]+\/$/);
-      }
+    for (const repository of ['whatwg/dom', 'whatwg/whatwg.org']) {
+      for (const p of prefixesFor(claims({ repository }))) assert.match(p, /^([a-z0-9-]+\.)+[a-z]+\/$/);
     }
+  });
+
+  test('never gives whatwg.org a standard\'s host', () => {
+    assert.ok(!SITE_HOSTS.some(host => host.endsWith('.spec.whatwg.org')));
   });
 });

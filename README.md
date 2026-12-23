@@ -13,8 +13,8 @@ Three parts, kept together so they change and are tested together:
   `upload.sh` with them. The credentials never leave the action: they aren't
   written to `$GITHUB_ENV`, so no other step sees them.
 - **The `sts` Worker** (a security token service): checks the OIDC token and
-  returns R2 credentials that expire after an hour and can only write that
-  repository's hostnames.
+  returns R2 credentials that expire after 15 minutes (an hour for
+  whatwg/whatwg.org) and can only write that repository's hostnames.
 - **`upload.sh`**: uploads directories named after their hosts. It only needs
   the standard `AWS_*` variables, so deploying by hand works the same with an
   R2 API token.
@@ -86,12 +86,16 @@ The Worker gives credentials only when all of these hold, by exact comparison
   with that name doesn't match);
 - the repository is `whatwg.org`, or a standard: its `standard` custom
   property is true (the token's `repo_property_standard` claim is `"true"`);
-- the ref is the branch `refs/heads/main`, and the event is `push`,
-  `workflow_dispatch` or `repository_dispatch` (not `pull_request_target`,
-  whose runs also have the ref `main`);
-- the workflow is `.github/workflows/build.yml` from that repository's `main`;
+- the ref is the branch `refs/heads/main`, and the event is `push` or
+  `workflow_dispatch`, or for whatwg/whatwg.org also `repository_dispatch`
+  (which whatwg/sg sends it), never `pull_request_target`, whose runs also
+  have the ref `main`;
+- the workflow is `.github/workflows/build.yml` from that repository's `main`,
+  and the job is in it, not in a reusable workflow it calls (if the token has
+  a `job_workflow_ref`, it equals the `workflow_ref`);
 - the job uses the `production` environment;
-- the runner is GitHub-hosted.
+- the runner is GitHub-hosted;
+- the request has no body: the token is all a job sends.
 
 The environment is enforced by GitHub, as the repository configured it; the
 other checks are sts's own, so they still hold if the environment is changed
@@ -101,21 +105,32 @@ rules, if it doesn't exist).
 Every GitHub repository's jobs get tokens from the same issuer, so these checks
 are what keeps everyone else out. `test/worker.test.ts` tries forged and
 hostile tokens against them, and `test/action.test.ts` runs the action against
-the Worker itself, and `upload.sh` against a fake `aws`. Every issued and refused request is logged (in the Worker's
-logs, with the repository and run ID).
+the Worker itself, and `upload.sh` against a fake `aws`. Every issued and
+refused request is logged (in the Worker's logs, with the repository and run
+ID).
 
 What is trusted is each repository's `main`: anything merged there can deploy,
 so protecting `main` (spec-factory's rulesets for the standards, by hand for
 whatwg.org) is what makes "deployed" mean "reviewed". The same goes for this
 repository's `main`, which decides who gets credentials: workflows use the
 action from it, and only it may deploy the Worker. Keep write access here to
-the few people who should have that power.
+the few people who should have that power, and protect `main` with a ruleset:
+pull requests with a review, no force pushes, and the `Test` check required
+(it fails if the committed `dist/`, which is what GitHub runs, doesn't match
+`action/`).
+
+Two things that a `main`-only rule doesn't stop, which the environment's
+required reviewers do: anyone with write access can run `build.yml` on `main`
+by hand (`workflow_dispatch`, or whatwg/whatwg.org's `repository_dispatch`),
+or re-run an old run of it, which deploys that old commit again. Neither
+needs a merge, but both wait for a reviewer's approval. The workflows don't
+use the dispatch inputs or payload.
 
 The hostnames follow from the repository: a standard's `whatwg/<name>` can only
-write `<name>.spec.whatwg.org/`. `whatwg/whatwg.org` writes `whatwg.org` and
-one-level `*.whatwg.org` hosts, and the action names the ones it wants in the
-request (the artifact's directory names, as R2 can't scope credentials to a
-wildcard), never `*.spec.whatwg.org`.
+write `<name>.spec.whatwg.org/`. whatwg/whatwg.org writes the fixed list of
+hosts in `SITE_HOSTS` (`src/credentials.ts`), so it can't take over any other
+`*.whatwg.org` host; adding one is a change here. The action checks that the
+credentials cover every directory in the artifact before uploading anything.
 
 Which repositories are standards comes from the organization's `standard`
 custom property, which GitHub puts in the token. Only organization owners can
@@ -157,13 +172,14 @@ One-time, in the `whatwg` Cloudflare account:
 
 1. Create an R2 API token with **Object Read & Write** on `whatwg-sites` only.
    This is the parent the temporary credentials are derived from: they can't
-   exceed it, and revoking it revokes all of them. Only its access key ID is
-   needed, not the secret access key.
-2. Create a Cloudflare API token that can create R2 temporary credentials
-   (Account: Workers R2 Storage: Edit, to be narrowed if Cloudflare documents
-   a smaller permission). Whether the R2 token's own token value works here is
-   untested.
-3. Set the Worker's secrets and deploy it:
+   exceed it, and revoking it revokes all of them. Its token value is
+   `API_TOKEN`, which the Worker uses to create the temporary credentials, and
+   its access key ID is `PARENT_ACCESS_KEY_ID`; its secret access key isn't
+   needed. If the API refuses that token, don't fall back to an account-wide
+   token (Workers R2 Storage: Edit can change and delete every bucket in the
+   account, and create unrestricted credentials) without looking for the
+   narrowest permission that works.
+2. Set the Worker's secrets and deploy it:
 
    ```sh
    npx wrangler secret put ACCOUNT_ID
@@ -178,12 +194,23 @@ add that as a Custom Domain in `wrangler.jsonc`, change `DEFAULT_URL` in
 `action/credentials.ts` (workflows use the action from `main`, so that's the
 only client change), then turn off `workers_dev`.
 
-Only `main` may deploy the Worker. A version built from any other branch would
-run with the real secrets, so if deploys go through Workers Builds (Cloudflare's
-Git integration, which needs no Cloudflare token in GitHub), turn off
-non-production branch builds. `preview_urls: false` keeps a version that was
-uploaded but not deployed from being reachable.
+Only `main` may build or deploy the Worker: a version built from any other
+branch would run with the real secrets. The simplest way is for a Cloudflare
+account admin to run `npm run deploy` from `main`. If deploys go through
+Workers Builds (Cloudflare's Git integration, which needs no Cloudflare token
+in GitHub), set it to build `main` only, with non-production branch builds
+off, in the dashboard. Settings in this repository, like `preview_urls`,
+don't protect against a branch, which can change them.
 
-To be verified on the real account: that `aws s3 sync` and `aws s3 ls` work
-with prefix-scoped credentials (they list the bucket with a prefix), and that
-credentials scoped to `whatwg.org/` can't write `dom.spec.whatwg.org/`.
+To be verified on the real account, before going live:
+
+- that the parent R2 token's value works as `API_TOKEN`;
+- that `aws s3 sync` and `aws s3 ls` work with prefix-scoped credentials
+  (they list the bucket with a prefix);
+- that credentials scoped to `dom.spec.whatwg.org/` can't touch anything
+  outside it with any S3 operation, in either direction: `PutObject`,
+  `DeleteObject`, `DeleteObjects`, multipart uploads, and `CopyObject` (whose
+  source is another key);
+- what the token's claims look like for a real push, `workflow_dispatch` and
+  `repository_dispatch` run: `repo_property_standard`, `environment` and
+  `job_workflow_ref`.

@@ -5,11 +5,10 @@
 //
 // Secrets (npx wrangler secret put <NAME>):
 //   ACCOUNT_ID            the Cloudflare account ID
-//   API_TOKEN             a Cloudflare API token that can create R2
-//                         temporary credentials
-//   PARENT_ACCESS_KEY_ID  the access key ID of the R2 API token the temporary
-//                         credentials derive from (Object Read & Write on
-//                         whatwg-sites only)
+//   API_TOKEN             the token value of the parent R2 API token (Object
+//                         Read & Write on whatwg-sites only), which creates
+//                         the temporary credentials; see README.md
+//   PARENT_ACCESS_KEY_ID  that token's access key ID
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   // Served at https://sts.whatwg.workers.dev/ for now. Once the whatwg.org
@@ -20,18 +19,20 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
   "workers_dev": true,
-  // A version uploaded without being deployed (e.g. a Workers Builds build of
-  // a branch other than main) would run with the real secrets, so it must not
-  // be reachable at a preview URL.
+  // No preview URLs for versions uploaded without being deployed. This is not
+  // a protection against a malicious branch, which could change it: only
+  // main may build or deploy this Worker (see README.md).
   "preview_urls": false,
   "routes": [],
   "vars": {
     "BUCKET": "whatwg-sites",
     // Must match AUDIENCE in action/credentials.ts.
     "AUDIENCE": "whatwg-sites",
-    // Long enough for a whole build and upload (whatwg.org syncs ~88k files),
-    // as the credentials are fetched before the build step.
-    "TTL_SECONDS": "3600"
+    // How long credentials last, in seconds: long enough for the upload, which
+    // starts right after they're issued. Standards upload in minutes;
+    // whatwg/whatwg.org syncs ~88k files.
+    "TTL_SECONDS": "900",
+    "SITE_TTL_SECONDS": "3600"
   },
   "observability": { "enabled": true }
 }

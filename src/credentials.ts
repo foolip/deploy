@@ -5,9 +5,7 @@
 // A standard's repository whatwg/<name> writes <name>.spec.whatwg.org. It's
 // a standard if its "standard" custom property is true, which only
 // organization owners can set, and which GitHub puts in the token.
-// whatwg/whatwg.org writes whatwg.org and other one-level *.whatwg.org hosts,
-// which it names in the request (its directory names), as R2 can't scope
-// credentials to a wildcard.
+// whatwg/whatwg.org writes the hosts in SITE_HOSTS.
 //
 // Every GitHub repository's jobs get tokens signed by the same issuer, so the
 // claim checks below are all that keeps anyone else out. They are exact
@@ -28,14 +26,22 @@ const WORKFLOW = '.github/workflows/build.yml';
 // reviewers) GitHub enforces before the job runs. The other checks don't rely
 // on how the environment is configured.
 const ENVIRONMENT = 'production';
-// pull_request_target is deliberately absent: its runs have ref main too, but
-// are triggered by pull requests.
-const EVENTS: readonly unknown[] = ['push', 'workflow_dispatch', 'repository_dispatch'];
+// The events that deploy. pull_request_target is deliberately absent: its runs
+// have ref main too, but are triggered by pull requests. repository_dispatch
+// is only for whatwg/whatwg.org, which rebuilds when whatwg/sg changes.
+const EVENTS: readonly unknown[] = ['push', 'workflow_dispatch'];
+const SITE_EVENTS: readonly unknown[] = [...EVENTS, 'repository_dispatch'];
 const PERMISSION = 'object-read-write';
 const SITE_REPOSITORY = 'whatwg.org';
+// The hosts whatwg/whatwg.org deploys, an explicit list so that it can't take
+// over any other *.whatwg.org host, now or later. Adding one is a change here.
+export const SITE_HOSTS: readonly string[] = [
+  'whatwg.org', 'forums.whatwg.org', 'idea.whatwg.org', 'images.whatwg.org', 'lists.whatwg.org',
+  'n.whatwg.org', 'resources.whatwg.org', 'spec.whatwg.org',
+];
 const STANDARD_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-const SITE_HOST = /^([a-z0-9]+(-[a-z0-9]+)*\.)?whatwg\.org$/;
-const MAX_HOSTS = 20;
+// Standards upload in minutes; whatwg/whatwg.org syncs ~88k files.
+const MAX_TTL_SECONDS = 12 * 3600;
 // The claim GitHub adds for the organization's "standard" custom property
 // (true/false), once the organization includes it in OIDC tokens.
 const STANDARD_CLAIM = 'repo_property_standard';
@@ -48,7 +54,10 @@ export interface Env {
   PARENT_ACCESS_KEY_ID?: string;
   BUCKET?: string;
   AUDIENCE?: string;
+  // How long credentials last, in seconds: for standards, and for
+  // whatwg/whatwg.org.
   TTL_SECONDS?: string;
+  SITE_TTL_SECONDS?: string;
 }
 
 export interface Deps {
@@ -64,8 +73,7 @@ export type Claims = JWTPayload & Record<string, unknown>;
 class Refused extends Error {}
 
 // Returns the key prefixes the token's job may write, or throws Refused.
-// `hosts` is what the request asked for, if anything.
-export function prefixesFor(claims: Claims, hosts: unknown[] | undefined): string[] {
+export function prefixesFor(claims: Claims): string[] {
   if (claims.repository_owner !== OWNER || claims.repository_owner_id !== OWNER_ID) {
     throw new Refused(`${claims.repository} isn't a ${OWNER} repository`);
   }
@@ -77,11 +85,16 @@ export function prefixesFor(claims: Claims, hosts: unknown[] | undefined): strin
   if (claims.ref !== BRANCH || claims.ref_type !== 'branch') {
     throw new Refused(`only ${BRANCH} deploys, not ${claims.ref}`);
   }
-  if (!EVENTS.includes(claims.event_name)) {
-    throw new Refused(`${claims.event_name} events don't deploy`);
+  if (!(name === SITE_REPOSITORY ? SITE_EVENTS : EVENTS).includes(claims.event_name)) {
+    throw new Refused(`${claims.event_name} events don't deploy ${claims.repository}`);
   }
   if (claims.workflow_ref !== `${claims.repository}/${WORKFLOW}@${BRANCH}`) {
     throw new Refused(`only ${WORKFLOW} deploys, not ${claims.workflow_ref}`);
+  }
+  // A job in a reusable workflow, which might be from elsewhere, has its own
+  // job_workflow_ref.
+  if (claims.job_workflow_ref !== undefined && claims.job_workflow_ref !== claims.workflow_ref) {
+    throw new Refused(`only jobs in ${WORKFLOW} itself deploy, not in ${claims.job_workflow_ref}`);
   }
   if (claims.environment !== ENVIRONMENT) {
     throw new Refused(`only the ${ENVIRONMENT} environment deploys, not ${claims.environment ?? 'none'}`);
@@ -94,41 +107,14 @@ export function prefixesFor(claims: Claims, hosts: unknown[] | undefined): strin
     if (claims[STANDARD_CLAIM] !== 'true') {
       throw new Refused(`${claims.repository} isn't a standard (its "standard" custom property isn't true)`);
     }
-    if (hosts !== undefined && !(hosts.length === 1 && hosts[0] === host)) {
-      throw new Refused(`${claims.repository} can only write ${host}`);
-    }
     return [`${host}/`];
   }
-  if (!Array.isArray(hosts) || hosts.length === 0 || hosts.length > MAX_HOSTS ||
-      new Set(hosts).size !== hosts.length) {
-    throw new Refused(`${claims.repository} must name 1 to ${MAX_HOSTS} distinct hosts`);
-  }
-  const prefixes = [];
-  for (const host of hosts) {
-    if (typeof host !== 'string' || !SITE_HOST.test(host)) {
-      throw new Refused(`${claims.repository} can't write ${host}`);
-    }
-    prefixes.push(`${host}/`);
-  }
-  return prefixes;
+  return SITE_HOSTS.map(host => `${host}/`);
 }
 
-// The optional JSON body: {"hosts": ["whatwg.org", ...]}. Returns undefined
-// for an empty body, or throws Refused. The hosts are checked by prefixesFor.
-async function requestedHosts(request: Request): Promise<unknown[] | undefined> {
-  const text = await request.text();
-  if (text.trim() === '') return undefined;
-  let body: unknown;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    throw new Refused('the body isn\'t JSON');
-  }
-  if (body === null || typeof body !== 'object' || Array.isArray(body) ||
-      Object.keys(body).some(k => k !== 'hosts') || !Array.isArray((body as { hosts?: unknown }).hosts)) {
-    throw new Refused('the body must be {"hosts": [...]}');
-  }
-  return (body as { hosts: unknown[] }).hosts;
+function ttl(value: string): number | null {
+  const seconds = Number(value);
+  return Number.isInteger(seconds) && seconds >= 60 && seconds <= MAX_TTL_SECONDS ? seconds : null;
 }
 
 function json(status: number, body: CredentialsResponse | ErrorResponse): Response {
@@ -146,12 +132,20 @@ export async function handle(request: Request, env: Env, deps: Deps): Promise<Re
   if (request.method !== 'POST') {
     return json(405, { error: 'POST a GitHub Actions OIDC token as Authorization: Bearer <token>' });
   }
-  const { ACCOUNT_ID, API_TOKEN, PARENT_ACCESS_KEY_ID, BUCKET, AUDIENCE, TTL_SECONDS } = env;
-  if (!ACCOUNT_ID || !API_TOKEN || !PARENT_ACCESS_KEY_ID || !BUCKET || !AUDIENCE || !TTL_SECONDS) {
-    const missing = Object.entries({ ACCOUNT_ID, API_TOKEN, PARENT_ACCESS_KEY_ID, BUCKET, AUDIENCE, TTL_SECONDS })
-      .filter(([, value]) => !value).map(([key]) => key);
-    deps.log({ error: `not set: ${missing.join(', ')}` });
+  const { ACCOUNT_ID, API_TOKEN, PARENT_ACCESS_KEY_ID, BUCKET, AUDIENCE, TTL_SECONDS, SITE_TTL_SECONDS } = env;
+  const config = { ACCOUNT_ID, API_TOKEN, PARENT_ACCESS_KEY_ID, BUCKET, AUDIENCE, TTL_SECONDS, SITE_TTL_SECONDS };
+  const bad = Object.entries(config).filter(([, value]) => !value).map(([key]) => key);
+  if (ACCOUNT_ID && !/^[0-9a-f]{32}$/.test(ACCOUNT_ID)) bad.push('ACCOUNT_ID');
+  if (TTL_SECONDS && ttl(TTL_SECONDS) === null) bad.push('TTL_SECONDS');
+  if (SITE_TTL_SECONDS && ttl(SITE_TTL_SECONDS) === null) bad.push('SITE_TTL_SECONDS');
+  if (bad.length > 0 || !ACCOUNT_ID || !API_TOKEN || !PARENT_ACCESS_KEY_ID || !BUCKET || !AUDIENCE ||
+      !TTL_SECONDS || !SITE_TTL_SECONDS) {
+    deps.log({ error: `missing or invalid: ${bad.join(', ')}` });
     return json(500, { error: 'misconfigured' });
+  }
+  // The token is all a request has: nothing in the body is used.
+  if (request.body !== null && (await request.arrayBuffer()).byteLength > 0) {
+    return json(400, { error: 'the request has no body, only the token' });
   }
 
   const match = /^Bearer (\S+)$/i.exec(request.headers.get('authorization') ?? '');
@@ -174,7 +168,7 @@ export async function handle(request: Request, env: Env, deps: Deps): Promise<Re
 
   let prefixes: string[];
   try {
-    prefixes = prefixesFor(claims, await requestedHosts(request));
+    prefixes = prefixesFor(claims);
   } catch (e) {
     if (!(e instanceof Refused)) throw e;
     deps.log({ refused: e.message, repository: claims.repository, run_id: claims.run_id, workflow_ref: claims.workflow_ref,
@@ -182,25 +176,32 @@ export async function handle(request: Request, env: Env, deps: Deps): Promise<Re
     return json(403, { error: e.message });
   }
 
-  const ttlSeconds = Number(TTL_SECONDS);
-  const response = await deps.fetch(
-    `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/r2/temp-access-credentials`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${API_TOKEN}`, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        bucket: BUCKET,
-        parentAccessKeyId: PARENT_ACCESS_KEY_ID,
-        permission: PERMISSION,
-        prefixes,
-        ttlSeconds,
-      }),
-    });
+  const ttlSeconds = ttl(claims.repository === `${OWNER}/${SITE_REPOSITORY}` ? SITE_TTL_SECONDS : TTL_SECONDS)!;
   type ApiResult = {
     success?: boolean;
     errors?: unknown;
     result?: { accessKeyId?: unknown; secretAccessKey?: unknown; sessionToken?: unknown };
   };
-  const result = await response.json().catch(() => null) as ApiResult | null;
+  let response: Response;
+  let result: ApiResult | null;
+  try {
+    response = await deps.fetch(
+      `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/r2/temp-access-credentials`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${API_TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          bucket: BUCKET,
+          parentAccessKeyId: PARENT_ACCESS_KEY_ID,
+          permission: PERMISSION,
+          prefixes,
+          ttlSeconds,
+        }),
+      });
+    result = await response.json().catch(() => null) as ApiResult | null;
+  } catch (e) {
+    deps.log({ error: 'temp-access-credentials failed', reason: errorCode(e) });
+    return json(502, { error: 'couldn\'t create credentials' });
+  }
   const { accessKeyId, secretAccessKey, sessionToken } = result?.result ?? {};
   if (!response.ok || !result?.success || typeof accessKeyId !== 'string' || !accessKeyId ||
       typeof secretAccessKey !== 'string' || !secretAccessKey || typeof sessionToken !== 'string' || !sessionToken) {

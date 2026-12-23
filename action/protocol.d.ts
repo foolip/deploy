@@ -1,10 +1,5 @@
-// What the action and the Worker send each other, apart from the OIDC token in
-// the Authorization header. Types only, shared by both.
-
-// The request body, only from whatwg/whatwg.org (others send none).
-export interface CredentialsRequest {
-  hosts: string[];
-}
+// What the Worker sends the action. The request has no body: the OIDC token
+// in the Authorization header is all there is. Types only, shared by both.
 
 // A successful response.
 export interface CredentialsResponse {

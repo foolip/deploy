@@ -9,30 +9,41 @@ export const AUDIENCE = 'whatwg-sites'; // Must match AUDIENCE in wrangler.jsonc
 // Moves to https://sts.whatwg.org/ once the whatwg.org zone is on Cloudflare.
 export const DEFAULT_URL = 'https://sts.whatwg.workers.dev/';
 const FIELDS = ['accessKeyId', 'secretAccessKey', 'sessionToken', 'endpoint'];
+const TIMEOUT_MS = 30_000;
 export class ActionError extends Error {
 }
-// `hosts` is only for whatwg/whatwg.org: a standard always gets its own host.
+// The sts Worker must be reached over https, or the OIDC token would travel in
+// the clear; http is only allowed to the local machine, for tests.
+export function checkUrl(url) {
+    const { protocol, hostname } = new URL(url);
+    if (protocol !== 'https:' && !(protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(hostname))) {
+        throw new ActionError(`${url} isn't https`);
+    }
+}
+// Both requests fail on a redirect, and after TIMEOUT_MS.
+const options = { redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) };
 // Throws ActionError for anything that goes wrong.
-export async function getCredentials({ env, fetch, mask, url }, hosts) {
+export async function getCredentials({ env, fetch, mask, url }) {
+    checkUrl(url);
     if (!env.ACTIONS_ID_TOKEN_REQUEST_URL || !env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) {
         throw new ActionError('No OIDC token available: the job needs `permissions: id-token: write`');
     }
     const tokenUrl = new URL(env.ACTIONS_ID_TOKEN_REQUEST_URL);
     tokenUrl.searchParams.set('audience', AUDIENCE);
     const tokenResponse = await fetch(tokenUrl, {
+        ...options,
         headers: { authorization: `Bearer ${env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
-    });
+    }).catch(e => { throw new ActionError(`Couldn't get an OIDC token from GitHub Actions: ${e}`); });
     const token = (await tokenResponse.json().catch(() => null))?.value;
-    if (!tokenResponse.ok || typeof token !== 'string' || token === '') {
+    if (!tokenResponse.ok || typeof token !== 'string' || !/^[\w.-]+$/.test(token)) {
         throw new ActionError(`Couldn't get an OIDC token from GitHub Actions (HTTP ${tokenResponse.status})`);
     }
     mask(token);
-    const request = hosts === undefined ? null : { hosts };
     const response = await fetch(url, {
+        ...options,
         method: 'POST',
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        body: request === null ? '' : JSON.stringify(request),
-    });
+        headers: { authorization: `Bearer ${token}` },
+    }).catch(e => { throw new ActionError(`Couldn't reach ${url}: ${e}`); });
     const text = await response.text();
     let body = null;
     try {
@@ -44,9 +55,15 @@ export async function getCredentials({ env, fetch, mask, url }, hosts) {
     }
     const result = (body ?? {});
     for (const field of FIELDS) {
-        if (typeof result[field] !== 'string' || result[field] === '') {
+        const value = result[field];
+        // No line breaks, as the values are masked line by line in the log.
+        if (typeof value !== 'string' || value === '' || /[\r\n]/.test(value)) {
             throw new ActionError(`The response from ${url} has no valid ${field}`);
         }
+    }
+    if (!Array.isArray(result.prefixes) || !result.prefixes.every(p => typeof p === 'string') ||
+        typeof result.expiresInSeconds !== 'number') {
+        throw new ActionError(`The response from ${url} has no valid prefixes or expiresInSeconds`);
     }
     const credentials = result;
     mask(credentials.secretAccessKey);
@@ -56,7 +73,7 @@ export async function getCredentials({ env, fetch, mask, url }, hosts) {
         secretAccessKey: credentials.secretAccessKey,
         sessionToken: credentials.sessionToken,
         endpoint: credentials.endpoint,
-        prefixes: Array.isArray(credentials.prefixes) ? credentials.prefixes : [],
+        prefixes: credentials.prefixes,
         expiresInSeconds: credentials.expiresInSeconds,
     };
 }
