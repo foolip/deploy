@@ -12,7 +12,7 @@ import type { CryptoKey, JWTVerifyGetKey } from 'jose';
 import { getCredentials, expandHosts, ActionError, AUDIENCE, DEFAULT_URL } from '../action/credentials.ts';
 import { handle, standardHosts, ISSUER } from '../src/credentials.ts';
 import type { Deps } from '../src/credentials.ts';
-import type { CredentialsResponse } from '../action/protocol.ts';
+import type { CredentialsResponse } from '../action/protocol.d.ts';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const execFile = promisify(execFileCallback);

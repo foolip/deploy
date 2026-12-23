@@ -6,7 +6,7 @@
 // repository as checked out, without node_modules. tsc compiles action/ into
 // ../dist/, which is committed (npm run build:action).
 
-import type { CredentialsRequest, CredentialsResponse, ErrorResponse } from './protocol.ts';
+import type { CredentialsRequest, CredentialsResponse, ErrorResponse } from './protocol.d.ts';
 
 export const AUDIENCE = 'whatwg-sites'; // Must match AUDIENCE in wrangler.jsonc.
 // Moves to https://sts.whatwg.org/ once the whatwg.org zone is on Cloudflare.
@@ -46,7 +46,7 @@ export interface Deps {
   mask: (value: string) => void;
 }
 
-export interface Result {
+interface Result {
   variables: {
     AWS_ACCESS_KEY_ID: string;
     AWS_SECRET_ACCESS_KEY: string;

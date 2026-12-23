@@ -15,24 +15,24 @@
 
 import { jwtVerify } from 'jose';
 import type { JWTPayload, JWTVerifyGetKey } from 'jose';
-import type { CredentialsResponse, ErrorResponse } from '../action/protocol.ts';
+import type { CredentialsResponse, ErrorResponse } from '../action/protocol.d.ts';
 
 export const ISSUER = 'https://token.actions.githubusercontent.com';
-export const OWNER = 'whatwg';
+const OWNER = 'whatwg';
 // The organization's ID doesn't change if an account with the name "whatwg"
 // is ever created again.
-export const OWNER_ID = '2226336';
-export const BRANCH = 'refs/heads/main';
-export const WORKFLOW = '.github/workflows/build.yml';
+const OWNER_ID = '2226336';
+const BRANCH = 'refs/heads/main';
+const WORKFLOW = '.github/workflows/build.yml';
 // The job must use this GitHub environment, whose rules (main only, required
 // reviewers) GitHub enforces before the job runs. The other checks don't rely
 // on how the environment is configured.
-export const ENVIRONMENT = 'production';
+const ENVIRONMENT = 'production';
 // pull_request_target is deliberately absent: its runs have ref main too, but
 // are triggered by pull requests.
-export const EVENTS: readonly unknown[] = ['push', 'workflow_dispatch', 'repository_dispatch'];
-export const PERMISSION = 'object-read-write';
-export const SITE_REPOSITORY = 'whatwg.org';
+const EVENTS: readonly unknown[] = ['push', 'workflow_dispatch', 'repository_dispatch'];
+const PERMISSION = 'object-read-write';
+const SITE_REPOSITORY = 'whatwg.org';
 const STANDARD_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const SITE_HOST = /^([a-z0-9]+(-[a-z0-9]+)*\.)?whatwg\.org$/;
 const MAX_HOSTS = 20;
@@ -61,7 +61,7 @@ export interface Deps {
 // trusted to have a type.
 export type Claims = JWTPayload & Record<string, unknown>;
 
-export class Refused extends Error {}
+class Refused extends Error {}
 
 // The hostnames of the standards in whatwg/sg's db.json, like
 // "dom.spec.whatwg.org". Throws if db.json doesn't look as expected.

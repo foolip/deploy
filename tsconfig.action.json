@@ -5,8 +5,7 @@
   "compilerOptions": {
     "noEmit": false,
     "rootDir": "action",
-    "outDir": "dist",
-    "removeComments": false
+    "outDir": "dist"
   },
   "include": ["action"]
 }

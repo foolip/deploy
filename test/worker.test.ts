@@ -19,7 +19,7 @@ const ENV = {
   PARENT_ACCESS_KEY_ID: 'parent',
   BUCKET: 'whatwg-sites',
   AUDIENCE: 'whatwg-sites',
-  TTL_SECONDS: '900',
+  TTL_SECONDS: '3600',
 };
 
 // Claims as GitHub sets them for a push to main in whatwg/fullscreen.
@@ -101,7 +101,7 @@ describe('issues credentials', () => {
       endpoint: 'https://acct.r2.cloudflarestorage.com',
       bucket: 'whatwg-sites',
       prefixes: ['fullscreen.spec.whatwg.org/'],
-      expiresInSeconds: 900,
+      expiresInSeconds: 3600,
       accessKeyId: 'AK',
       secretAccessKey: 'SK',
       sessionToken: 'ST',
@@ -114,7 +114,7 @@ describe('issues credentials', () => {
       parentAccessKeyId: 'parent',
       permission: 'object-read-write',
       prefixes: ['fullscreen.spec.whatwg.org/'],
-      ttlSeconds: 900,
+      ttlSeconds: 3600,
     });
     assert.equal(logs.length, 1);
     assert.deepEqual(logs[0]!.issued, ['fullscreen.spec.whatwg.org/']);
