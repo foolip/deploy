@@ -19,8 +19,6 @@ jobs:
       with:
         node-version-file: .node-version
     - run: npm ci
-    # src/index.ts imports standards.json, which is generated from db.json.
-    - run: npm run standards
     - run: npm run typecheck
     - name: Check that dist/ matches action/
       run: |

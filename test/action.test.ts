@@ -10,7 +10,7 @@ import path from 'node:path';
 import { SignJWT, generateKeyPair, exportJWK, createLocalJWKSet } from 'jose';
 import type { CryptoKey, JWTVerifyGetKey } from 'jose';
 import { getCredentials, expandHosts, ActionError, AUDIENCE, DEFAULT_URL } from '../action/credentials.ts';
-import { handle, standardHosts, ISSUER } from '../src/credentials.ts';
+import { handle, ISSUER } from '../src/credentials.ts';
 import type { Deps } from '../src/credentials.ts';
 import type { CredentialsResponse } from '../action/protocol.d.ts';
 
@@ -145,7 +145,7 @@ describe('with the Worker', () => {
       const value = await new SignJWT({
         repository, repository_owner: 'whatwg', repository_owner_id: '2226336', ref: 'refs/heads/main',
         ref_type: 'branch', event_name: 'push', workflow_ref: `${repository}/.github/workflows/build.yml@refs/heads/main`,
-        environment: 'production', runner_environment: 'github-hosted', run_id: '1', ...overrides,
+        environment: 'production', repo_property_standard: 'true', runner_environment: 'github-hosted', run_id: '1', ...overrides,
       }).setProtectedHeader({ alg: 'RS256', kid: 'k1' }).setIssuer(ISSUER)
         .setAudience(new URL(request.url).searchParams.get('audience') ?? '').setIssuedAt(now).setExpirationTime(now + 300)
         .sign(key.privateKey);
@@ -159,7 +159,6 @@ describe('with the Worker', () => {
                   AUDIENCE: 'whatwg-sites', TTL_SECONDS: '3600' };
     const deps: Deps = {
       jwks,
-      standards: standardHosts({ workstreams: [{ standards: [{ href: 'https://dom.spec.whatwg.org/' }] }] }),
       fetch: async (_url, init) => {
         issued.push(JSON.parse(String(init?.body)).prefixes);
         return json({ success: true, result: { accessKeyId: 'AK', secretAccessKey: 'SK', sessionToken: 'ST' } });
@@ -192,6 +191,13 @@ describe('with the Worker', () => {
     const { issued, sts } = worker();
     await assert.rejects(run({ token: githubToken('whatwg/dom', { environment: undefined }), sts }),
                          /HTTP 403.*only the production environment deploys, not none/);
+    assert.deepEqual(issued, []);
+  });
+
+  test('a repository that isn\'t a standard fails with the Worker\'s reason', async () => {
+    const { issued, sts } = worker();
+    await assert.rejects(run({ token: githubToken('whatwg/sg', { repo_property_standard: 'false' }), sts }),
+                         /HTTP 403.*isn't a standard/);
     assert.deepEqual(issued, []);
   });
 

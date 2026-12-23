@@ -19,10 +19,6 @@
   "name": "sts",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
-  // Writes standards.json (the standards that may deploy) from whatwg/sg's
-  // db.json before every build, so deploying picks up new standards. Runs in
-  // the directory wrangler was started in, which must be this one.
-  "build": { "command": "node tools/standards.ts" },
   "workers_dev": true,
   // A version uploaded without being deployed (e.g. a Workers Builds build of
   // a branch other than main) would run with the real secrets, so it must not

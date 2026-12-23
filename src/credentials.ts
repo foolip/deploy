@@ -2,9 +2,9 @@
 // can only write the hostnames of the repository the job runs in. See
 // ../README.md.
 //
-// A standard's repository whatwg/<name> writes <name>.spec.whatwg.org, if
-// that is a standard in whatwg/sg's db.json when the Worker was deployed (see
-// ../tools/standards.ts).
+// A standard's repository whatwg/<name> writes <name>.spec.whatwg.org. It's
+// a standard if its "standard" custom property is true, which only
+// organization owners can set, and which GitHub puts in the token.
 // whatwg/whatwg.org writes whatwg.org and other one-level *.whatwg.org hosts,
 // which it names in the request (its directory names), as R2 can't scope
 // credentials to a wildcard.
@@ -36,7 +36,9 @@ const SITE_REPOSITORY = 'whatwg.org';
 const STANDARD_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const SITE_HOST = /^([a-z0-9]+(-[a-z0-9]+)*\.)?whatwg\.org$/;
 const MAX_HOSTS = 20;
-export const DB_URL = 'https://raw.githubusercontent.com/whatwg/sg/main/db.json';
+// The claim GitHub adds for the organization's "standard" custom property
+// (true/false), once the organization includes it in OIDC tokens.
+const STANDARD_CLAIM = 'repo_property_standard';
 
 // The Worker's variables and secrets (see ../wrangler.jsonc). Each is checked
 // before use.
@@ -51,8 +53,6 @@ export interface Env {
 
 export interface Deps {
   jwks: JWTVerifyGetKey;
-  // The standards' hostnames, from standardHosts().
-  standards: ReadonlySet<string>;
   fetch: typeof fetch;
   log: (entry: Record<string, unknown>) => void;
 }
@@ -63,23 +63,9 @@ export type Claims = JWTPayload & Record<string, unknown>;
 
 class Refused extends Error {}
 
-// The hostnames of the standards in whatwg/sg's db.json, like
-// "dom.spec.whatwg.org". Throws if db.json doesn't look as expected.
-export function standardHosts(db: unknown): Set<string> {
-  const hosts = new Set<string>();
-  for (const workstream of (db as { workstreams: { standards: { href: string }[] }[] }).workstreams) {
-    for (const standard of workstream.standards) {
-      const url = new URL(standard.href);
-      if (url.protocol === 'https:' && url.hostname.endsWith('.spec.whatwg.org')) hosts.add(url.hostname);
-    }
-  }
-  if (hosts.size === 0) throw new Error('no standards in db.json');
-  return hosts;
-}
-
 // Returns the key prefixes the token's job may write, or throws Refused.
 // `hosts` is what the request asked for, if anything.
-export function prefixesFor(claims: Claims, hosts: unknown[] | undefined, standards: ReadonlySet<string>): string[] {
+export function prefixesFor(claims: Claims, hosts: unknown[] | undefined): string[] {
   if (claims.repository_owner !== OWNER || claims.repository_owner_id !== OWNER_ID) {
     throw new Refused(`${claims.repository} isn't a ${OWNER} repository`);
   }
@@ -105,8 +91,8 @@ export function prefixesFor(claims: Claims, hosts: unknown[] | undefined, standa
   }
   if (name !== SITE_REPOSITORY) {
     const host = `${name}.spec.whatwg.org`;
-    if (!standards.has(host)) {
-      throw new Refused(`${host} isn't a standard in whatwg/sg's db.json`);
+    if (claims[STANDARD_CLAIM] !== 'true') {
+      throw new Refused(`${claims.repository} isn't a standard (its "standard" custom property isn't true)`);
     }
     if (hosts !== undefined && !(hosts.length === 1 && hosts[0] === host)) {
       throw new Refused(`${claims.repository} can only write ${host}`);
@@ -188,7 +174,7 @@ export async function handle(request: Request, env: Env, deps: Deps): Promise<Re
 
   let prefixes: string[];
   try {
-    prefixes = prefixesFor(claims, await requestedHosts(request), deps.standards);
+    prefixes = prefixesFor(claims, await requestedHosts(request));
   } catch (e) {
     if (!(e instanceof Refused)) throw e;
     deps.log({ refused: e.message, repository: claims.repository, run_id: claims.run_id, workflow_ref: claims.workflow_ref,

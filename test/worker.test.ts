@@ -2,16 +2,8 @@ import { test, describe, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { SignJWT, generateKeyPair, exportJWK, createLocalJWKSet } from 'jose';
 import type { CryptoKey, JWTVerifyGetKey } from 'jose';
-import { handle, prefixesFor, standardHosts, ISSUER } from '../src/credentials.ts';
+import { handle, prefixesFor, ISSUER } from '../src/credentials.ts';
 import type { Claims, Deps } from '../src/credentials.ts';
-
-// A db.json as whatwg/sg has it, reduced to what standardHosts() reads.
-const DB = { workstreams: [
-  { standards: [{ href: 'https://dom.spec.whatwg.org/' }, { href: 'https://fullscreen.spec.whatwg.org/' }] },
-  { standards: [{ href: 'https://html.spec.whatwg.org/multipage/' }] },
-  { standards: [{ href: 'https://new-thing.spec.whatwg.org/' }] },
-] };
-const STANDARDS = standardHosts(DB);
 
 const ENV = {
   ACCOUNT_ID: 'acct',
@@ -35,6 +27,7 @@ function claims(overrides: Record<string, unknown> = {}): Claims {
     event_name: 'push',
     workflow_ref: `${repository}/.github/workflows/build.yml@refs/heads/main`,
     environment: 'production',
+    repo_property_standard: 'true',
     runner_environment: 'github-hosted',
     run_id: '1',
     run_attempt: '1',
@@ -77,7 +70,6 @@ function setup(apiResponse: unknown = { success: true, result: { accessKeyId: 'A
   const logs: Record<string, any>[] = [];
   const deps: Deps = {
     jwks,
-    standards: STANDARDS,
     fetch: async (url, init) => {
       calls.push({ url: String(url), init: init as RequestInit & { headers: Record<string, string> },
                    body: JSON.parse(String(init?.body)) });
@@ -128,7 +120,7 @@ describe('issues credentials', () => {
     assert.deepEqual(calls[0]!.body.prefixes, ['fullscreen.spec.whatwg.org/']);
   });
 
-  test('a standard only needs to be in db.json', async () => {
+  test('a new standard only needs its custom property', async () => {
     const { calls, request } = setup();
     assert.equal((await request(await sign(claims({ repository: 'whatwg/new-thing' })))).status, 200);
     assert.deepEqual(calls[0]!.body.prefixes, ['new-thing.spec.whatwg.org/']);
@@ -157,7 +149,10 @@ describe('refuses', () => {
     'another owner': { repository: 'evil/fullscreen', repository_owner: 'evil', repository_owner_id: '666' },
     'a renamed or recreated "whatwg" account': { repository_owner_id: '666' },
     'an owner ID as a number': { repository_owner_id: 2226336 },
-    'a whatwg repository that isn\'t a standard in db.json': { repository: 'whatwg/sg' },
+    'a whatwg repository that isn\'t a standard': { repository: 'whatwg/sg', repo_property_standard: 'false' },
+    'a repository without the standard property': { repo_property_standard: undefined },
+    'the standard property as a boolean': { repo_property_standard: true },
+    'the standard property in other case': { repo_property_standard: 'True' },
     'a repository name with a dot (not a standard)': { repository: 'whatwg/participate.whatwg.org' },
     'a repository name with an underscore': { repository: 'whatwg/__proto__' },
     'a repository name with uppercase': { repository: 'whatwg/DOM' },
@@ -280,7 +275,7 @@ describe('failures', () => {
   test('a missing secret gives 500, without calling the API', async () => {
     const { calls } = setup();
     const response = await handle(new Request('https://x/', { method: 'POST' }), { ...ENV, API_TOKEN: '' },
-      { jwks, standards: STANDARDS, fetch: async () => assert.fail(), log: () => {} });
+      { jwks, fetch: async () => assert.fail(), log: () => {} });
     assert.equal(response.status, 500);
     assert.equal(calls.length, 0);
   });
@@ -290,31 +285,9 @@ describe('prefixesFor', () => {
   test('only gives prefixes ending in a hostname and /', () => {
     const cases: [string, string[] | undefined][] = [['whatwg/dom', undefined], ['whatwg/whatwg.org', ['whatwg.org', 'n.whatwg.org']]];
     for (const [repository, hosts] of cases) {
-      for (const p of prefixesFor(claims({ repository }), hosts, STANDARDS)) {
+      for (const p of prefixesFor(claims({ repository }), hosts)) {
         assert.match(p, /^([a-z0-9-]+\.)+[a-z]+\/$/);
       }
-    }
-  });
-});
-
-describe('standardHosts', () => {
-  test('reads each standard\'s hostname, including html\'s /multipage/ href', () => {
-    assert.deepEqual([...STANDARDS].sort(), ['dom.spec.whatwg.org', 'fullscreen.spec.whatwg.org',
-                                             'html.spec.whatwg.org', 'new-thing.spec.whatwg.org']);
-  });
-
-  test('ignores hrefs that aren\'t https://*.spec.whatwg.org', () => {
-    const hosts = standardHosts({ workstreams: [{ standards: [
-      { href: 'https://dom.spec.whatwg.org/' }, { href: 'http://x.spec.whatwg.org/' },
-      { href: 'https://whatwg.org/' }, { href: 'https://evil.example/x.spec.whatwg.org' },
-      { href: 'https://x.spec.whatwg.org.evil.example/' },
-    ] }] });
-    assert.deepEqual([...hosts], ['dom.spec.whatwg.org']);
-  });
-
-  test('throws for a db.json without standards', () => {
-    for (const db of [{}, { workstreams: [] }, { workstreams: [{}] }, { workstreams: [{ standards: [{}] }] }]) {
-      assert.throws(() => standardHosts(db));
     }
   });
 });

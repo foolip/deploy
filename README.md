@@ -81,8 +81,8 @@ The Worker gives credentials only when all of these hold, by exact comparison
   and is at most 15 minutes old;
 - the repository's owner is `whatwg`, by name and by ID (so a future account
   with that name doesn't match);
-- the repository is `whatwg.org`, or `<name>` where `<name>.spec.whatwg.org`
-  is a standard in whatwg/sg's `db.json`;
+- the repository is `whatwg.org`, or a standard: its `standard` custom
+  property is true (the token's `repo_property_standard` claim is `"true"`);
 - the ref is the branch `refs/heads/main`, and the event is `push`,
   `workflow_dispatch` or `repository_dispatch` (not `pull_request_target`,
   whose runs also have the ref `main`);
@@ -114,19 +114,18 @@ one-level `*.whatwg.org` hosts, and names the ones it wants in the request (its
 directory names, as R2 can't scope credentials to a wildcard), never
 `*.spec.whatwg.org`.
 
-The list of standards is read from whatwg/sg's `db.json` at build time:
-wrangler runs `tools/standards.ts` before building the Worker, which writes
-`standards.json` (not committed). So a new standard can deploy once it's in
-`db.json` and the Worker has been deployed again (`npm run deploy`, or retrying
-the latest build in Workers Builds, since a change to whatwg/sg doesn't trigger
-one). Nothing is needed in GitHub.
+Which repositories are standards comes from the organization's `standard`
+custom property, which GitHub puts in the token. Only organization owners can
+set it, not repository admins, and nothing in sts needs to change for a new
+standard: an organization owner sets the property on its repository.
+spec-factory's `factory.py --check-settings` reports where the property
+disagrees with whatwg/sg's `db.json`.
 
 ## Development
 
 ```sh
 npm ci
 npm test               # the Worker and the action, without network access
-npm run standards      # writes standards.json from db.json, needed by:
 npm run typecheck      # tsc, for everything
 npm run build:action   # compiles action/ into dist/, which is committed
 npm run build          # bundles the Worker (dry run)
@@ -141,6 +140,15 @@ only import Node's built-in modules (a test checks this). jose and wrangler
 are only needed for the Worker and the tests.
 
 ## Setup
+
+One-time, in the whatwg GitHub organization (by an owner):
+
+1. Create the custom property `standard` (Settings → Custom properties), of
+   type true/false, that only organization actors can set: repository admins
+   must not be able to, or they could make any repository a standard.
+2. Include it in Actions OIDC tokens (organization settings for OIDC custom
+   properties, or the REST API's `orgs/whatwg/actions/oidc/customization/properties/repo`).
+3. Set it to true on each standard's repository.
 
 One-time, in the `whatwg` Cloudflare account:
 
