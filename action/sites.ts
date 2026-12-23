@@ -1,22 +1,13 @@
-// Which sites a repository's build artifact holds, following the same rules
-// as the sts Worker:
+// Which directories of the build artifact to upload, given the prefixes the
+// credentials cover (which sts decides from the repository's "site" custom
+// property):
 //
-//   whatwg/<name>        a standard: the artifact is the site
-//                        <name>.spec.whatwg.org
-//   whatwg/whatwg.org    the artifact's top-level directories are the sites,
-//                        named after their hosts (whatwg.org, n.whatwg.org, ...),
-//                        which must all be ones the Worker gives it
+//   one prefix        a standard: the artifact is that site
+//   several prefixes  whatwg.org: the artifact's top-level directories are the
+//                     sites, named after their hosts, and must all be covered
 
 import path from 'node:path';
 import { ActionError } from './credentials.ts';
-
-const OWNER = 'whatwg';
-const SITE_REPOSITORY = 'whatwg.org';
-
-export interface Sites {
-  // The directories to upload, each named after its host.
-  directories: string[];
-}
 
 export interface SitesDeps {
   // The names of the directories in a directory.
@@ -26,16 +17,21 @@ export interface SitesDeps {
 }
 
 // `artifact` is where the artifact was downloaded, in a directory of its own.
-export function prepareSites(repository: string | undefined, artifact: string, deps: SitesDeps): Sites {
-  const name = repository?.startsWith(`${OWNER}/`) ? repository.slice(OWNER.length + 1) : null;
-  if (!name) throw new ActionError(`${repository} isn't a ${OWNER} repository`);
-  if (name === SITE_REPOSITORY) {
-    const hosts = deps.listDirectories(artifact).sort();
-    if (hosts.length === 0) throw new ActionError('The artifact has no directories (one per site, named after its host)');
-    return { directories: hosts.map(host => path.join(artifact, host)) };
+// Returns the directories to upload, each named after its host.
+export function prepareSites(artifact: string, prefixes: readonly string[], deps: SitesDeps): string[] {
+  const hosts = prefixes.map(prefix => prefix.replace(/\/$/, ''));
+  if (hosts.length === 1) {
+    // upload.sh takes the host from the directory's name.
+    const directory = path.join(path.dirname(artifact), hosts[0]!);
+    deps.rename(artifact, directory);
+    return [directory];
   }
-  // upload.sh takes the host from the directory's name.
-  const directory = path.join(path.dirname(artifact), `${name}.spec.whatwg.org`);
-  deps.rename(artifact, directory);
-  return { directories: [directory] };
+  const sites = deps.listDirectories(artifact).sort();
+  if (sites.length === 0) throw new ActionError('The artifact has no directories (one per site, named after its host)');
+  // Nothing is uploaded unless all of it can be.
+  const uncovered = sites.filter(site => !hosts.includes(site));
+  if (uncovered.length > 0) {
+    throw new ActionError(`The artifact has sites the credentials don't cover: ${uncovered.join(', ')}`);
+  }
+  return sites.map(site => path.join(artifact, site));
 }

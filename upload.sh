@@ -2,6 +2,7 @@
 set -o errexit
 set -o nounset
 set -o pipefail
+shopt -s nullglob dotglob
 
 # Uploads built sites to the whatwg-sites Cloudflare R2 bucket, one directory
 # per site, named after its host:
@@ -14,10 +15,17 @@ set -o pipefail
 # and runs this; by hand, an R2 API token works. See README.md.
 #
 # --delete deletes what isn't in the directory, except commit snapshots and
-# review drafts, which are write-once in R2 (bucket lock rules): each of those
-# is uploaded only if it isn't there yet, e.g. when a deploy is re-run.
+# review drafts. Those are write-once in R2 (bucket lock rules), so of each,
+# only the files that aren't in R2 yet are uploaded: a re-run deploy uploads
+# nothing again, and one that failed half-way is completed.
 
-BUCKET="s3://whatwg-sites"
+BUCKET="whatwg-sites"
+HOST_PATTERN='^([a-z0-9]+(-[a-z0-9]+)*\.)*whatwg\.org$'
+
+fail() {
+    echo "upload.sh: $*" >&2
+    exit 1
+}
 
 DELETE=()
 if [[ "${1:-}" == "--delete" ]]; then
@@ -30,28 +38,56 @@ if [[ $# -eq 0 ]]; then
 fi
 for VARIABLE in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_ENDPOINT_URL; do
     if [[ -z "${!VARIABLE:-}" ]]; then
-        echo "$VARIABLE isn't set" >&2
-        exit 1
+        fail "$VARIABLE isn't set"
     fi
 done
 
+# Check everything before uploading anything.
 for DIR in "$@"; do
-    DIR=${DIR%/}
-    HOST=$(basename "$DIR")
-    DEST="$BUCKET/$HOST"
-    echo "Uploading $DIR to $DEST/"
-    aws s3 sync "${DELETE[@]}" "$DIR/" "$DEST/" \
+    [[ -d "$DIR" ]] || fail "$DIR isn't a directory"
+    HOST=$(basename -- "$DIR")
+    [[ "$HOST" =~ $HOST_PATTERN ]] || fail "$DIR isn't named after a whatwg.org host"
+    # A symlink could publish whatever it points to.
+    if [[ -n "$(find "$DIR" -type l -print -quit)" ]]; then
+        fail "$DIR contains symlinks: $(find "$DIR" -type l | head -5 | tr '\n' ' ')"
+    fi
+    # An empty build would otherwise delete the whole site.
+    if [[ ${#DELETE[@]} -gt 0 && -z "$(find "$DIR" -type f -print -quit)" ]]; then
+        fail "$DIR has no files, so --delete would delete the whole site"
+    fi
+done
+
+# The keys under a prefix in the bucket, one per line.
+existing_keys() {
+    aws s3api list-objects-v2 --bucket "$BUCKET" --prefix "$1" \
+        --query 'Contents[].Key' --output text | tr '\t' '\n' | grep -vx 'None' || true
+}
+
+for DIR in "$@"; do
+    DIR=$(cd "$DIR" && pwd)
+    HOST=$(basename -- "$DIR")
+    echo "Uploading $DIR to s3://$BUCKET/$HOST/"
+    aws s3 sync --no-follow-symlinks "${DELETE[@]}" "$DIR/" "s3://$BUCKET/$HOST/" \
         --exclude "commit-snapshots/*" --exclude "review-drafts/*"
     for ENTRY in "$DIR"/commit-snapshots/* "$DIR"/review-drafts/*; do
-        [[ -e "$ENTRY" ]] || continue
-        KEY=${ENTRY#"$DIR"/}
-        [[ -d "$ENTRY" ]] && KEY="$KEY/"
-        if [[ -n "$(aws s3 ls "$DEST/$KEY" || true)" ]]; then
-            echo "$KEY is already in R2, skipping"
-        elif [[ -d "$ENTRY" ]]; then
-            aws s3 sync "$ENTRY/" "$DEST/$KEY"
+        RELATIVE=${ENTRY#"$DIR"/}
+        if [[ -d "$ENTRY" ]]; then
+            PREFIX="$HOST/$RELATIVE/"
         else
-            aws s3 cp "$ENTRY" "$DEST/$KEY"
+            PREFIX="$HOST/$RELATIVE"
         fi
+        EXISTING=$(existing_keys "$PREFIX")
+        UPLOADED=0
+        SKIPPED=0
+        while IFS= read -r -d '' FILE; do
+            KEY="$HOST/${FILE#"$DIR"/}"
+            if grep -qxF -- "$KEY" <<<"$EXISTING"; then
+                SKIPPED=$((SKIPPED + 1))
+            else
+                aws s3 cp --no-follow-symlinks "$FILE" "s3://$BUCKET/$KEY"
+                UPLOADED=$((UPLOADED + 1))
+            fi
+        done < <(find "$ENTRY" -type f -print0)
+        echo "$RELATIVE: uploaded $UPLOADED files, $SKIPPED already in R2"
     done
 done

@@ -53,17 +53,23 @@ jobs:
     - uses: whatwg/deploy@main
 ```
 
-The action works out the sites from the repository: a standard's artifact,
-`whatwg/<name>`'s, is its site `<name>.spec.whatwg.org`, and whatwg/whatwg.org's
-artifact has a directory per site, named after its host. Every site is synced
-with deletes: whatever the build no longer produces is removed from the
-bucket, except commit snapshots and review drafts, which are write-once and
-only uploaded if they aren't there yet.
+Which sites a repository deploys comes from its `site` custom property (see
+below), and the action follows what sts grants: a standard's artifact is its
+one site, and whatwg/whatwg.org's has a directory per site, named after its
+host, each of which must be covered. Every site is synced with deletes:
+whatever the build no longer produces is removed from the bucket, except
+commit snapshots and review drafts. Those are write-once (R2 lock rules), so
+of each, only the files that aren't in R2 yet are uploaded: re-running a
+deploy uploads nothing again, a deploy that failed half-way is completed, and
+a later change to a published review draft is not uploaded.
 
 The `production` environment's rules decide whether the deploy job runs at
 all: only from `main`, and only once a required reviewer approves it.
-spec-factory's `factory.py --update-settings` sets it up for the standards;
-whatwg/whatwg.org's is set up by hand. The `if:` limits the job to pushes to
+Reviewers may approve deploys of their own changes (an editor merging their
+own pull request approves its deploy too), but administrators can't bypass
+the rules, which is GitHub's default. spec-factory's
+`factory.py --update-settings` sets it up for the standards, with their
+editors as reviewers; whatwg/whatwg.org's is set up by hand, the same way. The `if:` limits the job to pushes to
 `main` (for whatwg/whatwg.org, also `repository_dispatch`), which is all sts
 accepts, so that pull requests and manual runs skip it instead of failing.
 
@@ -84,10 +90,11 @@ The Worker gives credentials only when all of these hold, by exact comparison
   and is at most 15 minutes old;
 - the repository's owner is `whatwg`, by name and by ID (so a future account
   with that name doesn't match);
-- the repository is `whatwg.org`, or a standard: its `standard` custom
-  property is true (the token's `repo_property_standard` claim is `"true"`);
+- the repository has a valid `site` custom property (the token's
+  `repo_property_site` claim): a standard's host like
+  `fullscreen.spec.whatwg.org`, or `whatwg.org` for whatwg/whatwg.org;
 - the ref is the branch `refs/heads/main`, and the event is `push` (re-running
-  its run keeps the event), or for whatwg/whatwg.org also `repository_dispatch`
+  its run keeps the event), or for `site: whatwg.org` also `repository_dispatch`
   (which whatwg/sg sends it when it changes); not `workflow_dispatch`, and
   never `pull_request_target`, whose runs also have the ref `main`;
 - the workflow is `.github/workflows/build.yml` from that repository's `main`,
@@ -125,18 +132,18 @@ which deploys that old commit again, or send whatwg/whatwg.org a
 `repository_dispatch`. Neither needs a merge, but both wait for a reviewer's
 approval. whatwg/whatwg.org's workflow doesn't use the dispatch's payload.
 
-The hostnames follow from the repository: a standard's `whatwg/<name>` can only
-write `<name>.spec.whatwg.org/`. whatwg/whatwg.org writes the fixed list of
-hosts in `SITE_HOSTS` (`src/credentials.ts`), so it can't take over any other
-`*.whatwg.org` host; adding one is a change here. The action checks that the
-credentials cover every directory in the artifact before uploading anything.
-
-Which repositories are standards comes from the organization's `standard`
-custom property, which GitHub puts in the token. Only organization owners can
-set it, not repository admins, and nothing in sts needs to change for a new
-standard: an organization owner sets the property on its repository.
-spec-factory's `factory.py --check-settings` reports where the property
-disagrees with whatwg/sg's `db.json`.
+What a repository may write comes from its `site` custom property, which only
+organization owners can set, not repository admins, and which GitHub puts in
+the token. A standard's value is its host, and it can only write that host's
+prefix. The value `whatwg.org` stands for the fixed list of hosts in
+`SITE_HOSTS` (`src/credentials.ts`), so whatwg/whatwg.org can't take over any
+other `*.whatwg.org` host; adding one is a change here. The repository's name
+plays no part, so renaming a repository (which its admins can do) doesn't
+change what it may write. A new standard needs nothing here: an organization
+owner sets its `site`. spec-factory's `factory.py --check-settings` reports
+where the property disagrees with whatwg/sg's `db.json`, or where two
+repositories have the same value. The action checks that the credentials
+cover every directory in the artifact before uploading anything.
 
 ## Development
 
@@ -151,7 +158,8 @@ npm run build          # bundles the Worker (dry run)
 Everything is TypeScript, limited to syntax that can be erased: Node (22.18
 and later) runs the `.ts` files directly, and wrangler bundles the Worker from
 them. The action is the exception: GitHub runs it from the repository as
-checked out (after setting up Node 24), without `node_modules`, so `action/` is
+checked out, with the runner's Node (20.11 or later) and without
+`node_modules`, so `action/` is
 compiled into `dist/` (committed, and CI fails if it's out of date), and may
 only import Node's built-in modules (a test checks this). jose and wrangler
 are only needed for the Worker and the tests.
@@ -160,12 +168,15 @@ are only needed for the Worker and the tests.
 
 One-time, in the whatwg GitHub organization (by an owner):
 
-1. Create the custom property `standard` (Settings → Custom properties), of
-   type true/false, that only organization actors can set: repository admins
-   must not be able to, or they could make any repository a standard.
+1. Create the custom property `site` (Settings → Custom properties), of type
+   string, that only organization actors can set: repository admins must not
+   be able to, or they could deploy to any site. Give it the regex
+   `^([a-z0-9]+(-[a-z0-9]+)*\.spec\.whatwg\.org|whatwg\.org)$`, so that GitHub
+   refuses any other value.
 2. Include it in Actions OIDC tokens (organization settings for OIDC custom
    properties, or the REST API's `orgs/whatwg/actions/oidc/customization/properties/repo`).
-3. Set it to true on each standard's repository.
+3. Set it on each standard's repository to its host, and on
+   whatwg/whatwg.org to `whatwg.org`.
 
 One-time, in the `whatwg` Cloudflare account:
 
@@ -211,5 +222,5 @@ To be verified on the real account, before going live:
   `DeleteObject`, `DeleteObjects`, multipart uploads, and `CopyObject` (whose
   source is another key);
 - what the token's claims look like for a real `push` and
-  `repository_dispatch` run: `repo_property_standard`, `environment` and
+  `repository_dispatch` run: `repo_property_site`, `environment` and
   `job_workflow_ref`.

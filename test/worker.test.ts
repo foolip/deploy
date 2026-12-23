@@ -28,7 +28,7 @@ function claims(overrides: Record<string, unknown> = {}): Claims {
     event_name: 'push',
     workflow_ref: `${repository}/.github/workflows/build.yml@refs/heads/main`,
     environment: 'production',
-    repo_property_standard: 'true',
+    repo_property_site: 'fullscreen.spec.whatwg.org',
     runner_environment: 'github-hosted',
     run_id: '1',
     run_attempt: '1',
@@ -114,15 +114,23 @@ describe('issues credentials', () => {
     assert.ok(!JSON.stringify(logs).includes('SK'), 'secrets are not logged');
   });
 
-  test('a new standard only needs its custom property', async () => {
+  test('a new standard only needs its site property', async () => {
     const { calls, request } = setup();
-    assert.equal((await request(await sign(claims({ repository: 'whatwg/new-thing' })))).status, 200);
+    const token = await sign(claims({ repository: 'whatwg/new-thing', repo_property_site: 'new-thing.spec.whatwg.org' }));
+    assert.equal((await request(token)).status, 200);
     assert.deepEqual(calls[0]!.body.prefixes, ['new-thing.spec.whatwg.org/']);
+  });
+
+  test('the site property decides, not the repository\'s name (renaming changes nothing)', async () => {
+    const { calls, request } = setup();
+    const token = await sign(claims({ repository: 'whatwg/renamed' }));
+    assert.equal((await request(token)).status, 200);
+    assert.deepEqual(calls[0]!.body.prefixes, ['fullscreen.spec.whatwg.org/']);
   });
 
   test('whatwg.org gets its fixed list of hosts, for longer', async () => {
     const { calls, request } = setup();
-    const response = await request(await sign(claims({ repository: 'whatwg/whatwg.org', repo_property_standard: 'false' })));
+    const response = await request(await sign(claims({ repository: 'whatwg/whatwg.org', repo_property_site: 'whatwg.org' })));
     assert.equal(response.status, 200);
     assert.deepEqual(calls[0]!.body.prefixes, ['whatwg.org/', 'forums.whatwg.org/', 'idea.whatwg.org/',
       'images.whatwg.org/', 'lists.whatwg.org/', 'n.whatwg.org/', 'resources.whatwg.org/', 'spec.whatwg.org/']);
@@ -131,7 +139,8 @@ describe('issues credentials', () => {
 
   test('whatwg.org for repository_dispatch on main', async () => {
     const { request } = setup();
-    const token = await sign(claims({ repository: 'whatwg/whatwg.org', event_name: 'repository_dispatch' }));
+    const token = await sign(claims({ repository: 'whatwg/whatwg.org', repo_property_site: 'whatwg.org',
+                                      event_name: 'repository_dispatch' }));
     assert.equal((await request(token)).status, 200);
   });
 
@@ -147,15 +156,17 @@ describe('refuses', () => {
     'another owner': { repository: 'evil/fullscreen', repository_owner: 'evil', repository_owner_id: '666' },
     'a renamed or recreated "whatwg" account': { repository_owner_id: '666' },
     'an owner ID as a number': { repository_owner_id: 2226336 },
-    'a whatwg repository that isn\'t a standard': { repository: 'whatwg/sg', repo_property_standard: 'false' },
-    'a repository without the standard property': { repo_property_standard: undefined },
-    'the standard property as a boolean': { repo_property_standard: true },
-    'the standard property in other case': { repo_property_standard: 'True' },
-    'a repository name with a dot (not a standard)': { repository: 'whatwg/participate.whatwg.org' },
-    'a repository name with an underscore': { repository: 'whatwg/__proto__' },
-    'a repository name with uppercase': { repository: 'whatwg/DOM' },
-    'a repository named like another one\'s prefix': { repository: 'whatwg/fullscreen.spec.whatwg.org' },
-    'a nested name': { repository: 'whatwg/fullscreen/x' },
+    'a repository without the site property': { repository: 'whatwg/sg', repo_property_site: undefined },
+    'an empty site property': { repo_property_site: '' },
+    'a site outside whatwg.org': { repo_property_site: 'evil.example' },
+    'a site that only ends like a standard\'s': { repo_property_site: 'fullscreen.spec.whatwg.org.evil.example' },
+    'a site two levels below spec.whatwg.org': { repo_property_site: 'a.b.spec.whatwg.org' },
+    'a one-level whatwg.org site other than whatwg.org': { repo_property_site: 'participate.whatwg.org' },
+    'a site with a path': { repo_property_site: 'fullscreen.spec.whatwg.org/x' },
+    'a site with uppercase': { repo_property_site: 'Fullscreen.spec.whatwg.org' },
+    'a site as a list': { repo_property_site: ['fullscreen.spec.whatwg.org'] },
+    'a site as a boolean': { repo_property_site: true },
+    'the old standard property only': { repo_property_site: undefined, repo_property_standard: 'true' },
     'a missing repository': { repository: undefined },
     'another branch': { ref: 'refs/heads/evil' },
     'a branch named like main': { ref: 'refs/heads/main2' },
@@ -190,8 +201,18 @@ describe('refuses', () => {
 
   test('a request with a body', async () => {
     const { calls, request } = setup();
-    const token = await sign(claims({ repository: 'whatwg/whatwg.org' }));
+    const token = await sign(claims({ repository: 'whatwg/whatwg.org', repo_property_site: 'whatwg.org' }));
     assert.equal((await request(token, { body: '{"hosts": ["dom.spec.whatwg.org"]}' })).status, 400);
+    assert.equal(calls.length, 0);
+  });
+
+  test('a body without a valid token is refused before it\'s read', async () => {
+    const { calls, request } = setup();
+    let pulled = 0;
+    const body = new ReadableStream({ pull(controller) { pulled++; controller.enqueue(new Uint8Array(1 << 20)); } });
+    const response = await request(null, { body, duplex: 'half' } as RequestInit);
+    assert.equal(response.status, 401);
+    assert.ok(pulled <= 1, `read ${pulled} chunks`);
     assert.equal(calls.length, 0);
   });
 
@@ -278,8 +299,8 @@ describe('failures', () => {
 
 describe('prefixesFor', () => {
   test('only gives prefixes ending in a hostname and /', () => {
-    for (const repository of ['whatwg/dom', 'whatwg/whatwg.org']) {
-      for (const p of prefixesFor(claims({ repository }))) assert.match(p, /^([a-z0-9-]+\.)+[a-z]+\/$/);
+    for (const site of ['dom.spec.whatwg.org', 'whatwg.org']) {
+      for (const p of prefixesFor(claims({ repo_property_site: site }))) assert.match(p, /^([a-z0-9-]+\.)+[a-z]+\/$/);
     }
   });
 

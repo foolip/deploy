@@ -56,7 +56,7 @@ function fakes({ env = {}, token = 'oidc-token', sts = () => assert.fail('no sts
 }
 
 const CREDENTIALS: CredentialsResponse = {
-  endpoint: 'https://acct.r2.cloudflarestorage.com', bucket: 'whatwg-sites', prefixes: ['dom.spec.whatwg.org/'],
+  endpoint: 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com', bucket: 'whatwg-sites', prefixes: ['dom.spec.whatwg.org/'],
   expiresInSeconds: 3600, accessKeyId: 'AK', secretAccessKey: 'SK', sessionToken: 'ST',
 };
 
@@ -77,16 +77,17 @@ describe('getCredentials', () => {
     assert.equal(stsRequest.headers.get('authorization'), 'Bearer oidc-token');
     assert.equal(stsRequest.body, null);
     assert.deepEqual(credentials, {
-      accessKeyId: 'AK', secretAccessKey: 'SK', sessionToken: 'ST', endpoint: 'https://acct.r2.cloudflarestorage.com',
+      accessKeyId: 'AK', secretAccessKey: 'SK', sessionToken: 'ST', endpoint: 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com',
       prefixes: ['dom.spec.whatwg.org/'], expiresInSeconds: 3600,
     });
     assert.deepEqual(masked, ['oidc-token', 'SK', 'ST']);
   });
 
-  test('only talks to sts over https, or http to the local machine', () => {
-    checkUrl('https://sts.whatwg.workers.dev/');
+  test('only sends the token to the sts Worker, or the local machine', () => {
+    checkUrl(DEFAULT_URL);
     checkUrl('http://127.0.0.1:1234/sts');
-    for (const url of ['http://sts.whatwg.workers.dev/', 'http://127.0.0.1.evil.example/', 'ftp://x/']) {
+    for (const url of ['https://evil.example/', 'http://sts.whatwg.workers.dev/', 'https://sts.whatwg.workers.dev.evil.example/',
+                       'http://127.0.0.1.evil.example/', 'ftp://127.0.0.1/']) {
       assert.throws(() => checkUrl(url), ActionError, url);
     }
   });
@@ -103,6 +104,9 @@ describe('getCredentials', () => {
     'when the prefixes aren\'t strings': [{ sts: () => json({ ...CREDENTIALS, prefixes: [1] }) }, /prefixes/],
     'when GitHub\'s token has a line break': [{ token: 'a\n::stop-commands::x' }, /OIDC token/],
     'when sts redirects': [{ sts: () => Response.redirect('https://evil.example/', 302) }, /HTTP 302/],
+    'when the endpoint isn\'t R2\'s': [{ sts: () => json({ ...CREDENTIALS, endpoint: 'https://evil.example' }) }, /endpoint/],
+    'when there are no prefixes': [{ sts: () => json({ ...CREDENTIALS, prefixes: [] }) }, /prefixes/],
+    'when a prefix isn\'t a host': [{ sts: () => json({ ...CREDENTIALS, prefixes: ['../x/'] }) }, /prefixes/],
   };
   for (const [name, [options, message]] of Object.entries(failures)) {
     test(`fails ${name}`, async () => {
@@ -113,29 +117,30 @@ describe('getCredentials', () => {
 });
 
 describe('prepareSites', () => {
-  test('a standard\'s artifact is its site, renamed after the host for upload.sh', () => {
+  test('with one prefix, the artifact is that site, renamed after the host for upload.sh', () => {
     const renamed: [string, string][] = [];
-    const sites = prepareSites('whatwg/dom', '/tmp/x/artifact', {
+    const directories = prepareSites('/tmp/x/artifact', ['dom.spec.whatwg.org/'], {
       listDirectories: () => assert.fail(), rename: (from, to) => { renamed.push([from, to]); },
     });
-    assert.deepEqual(sites, { directories: ['/tmp/x/dom.spec.whatwg.org'] });
+    assert.deepEqual(directories, ['/tmp/x/dom.spec.whatwg.org']);
     assert.deepEqual(renamed, [['/tmp/x/artifact', '/tmp/x/dom.spec.whatwg.org']]);
   });
 
-  test('whatwg.org\'s artifact has a directory per site', () => {
-    const sites = prepareSites('whatwg/whatwg.org', '/tmp/x/artifact', {
-      listDirectories: () => ['whatwg.org', 'resources.whatwg.org', 'n.whatwg.org'], rename: () => assert.fail(),
+  const prefixes = ['whatwg.org/', 'n.whatwg.org/', 'resources.whatwg.org/'];
+
+  test('with several, the artifact has a directory per site, all of them covered', () => {
+    const directories = prepareSites('/tmp/x/artifact', prefixes, {
+      listDirectories: () => ['whatwg.org', 'resources.whatwg.org'], rename: () => assert.fail(),
     });
-    assert.deepEqual(sites, {
-      directories: ['/tmp/x/artifact/n.whatwg.org', '/tmp/x/artifact/resources.whatwg.org', '/tmp/x/artifact/whatwg.org'],
-    });
+    assert.deepEqual(directories, ['/tmp/x/artifact/resources.whatwg.org', '/tmp/x/artifact/whatwg.org']);
   });
 
-  test('fails for another owner, or an empty whatwg.org artifact', () => {
-    const deps = { listDirectories: () => [], rename: () => {} };
-    assert.throws(() => prepareSites('evil/dom', '/tmp/x/artifact', deps), ActionError);
-    assert.throws(() => prepareSites(undefined, '/tmp/x/artifact', deps), ActionError);
-    assert.throws(() => prepareSites('whatwg/whatwg.org', '/tmp/x/artifact', deps), /no directories/);
+  test('fails for an empty artifact, or one with a site that isn\'t covered', () => {
+    assert.throws(() => prepareSites('/tmp/x/artifact', prefixes, { listDirectories: () => [], rename: () => {} }),
+                  /no directories/);
+    assert.throws(() => prepareSites('/tmp/x/artifact', prefixes, {
+      listDirectories: () => ['whatwg.org', 'dom.spec.whatwg.org'], rename: () => {},
+    }), /don't cover: dom\.spec\.whatwg\.org/);
   });
 });
 
@@ -155,7 +160,8 @@ describe('deploy, with the Worker', () => {
       const value = await new SignJWT({
         repository, repository_owner: 'whatwg', repository_owner_id: '2226336', ref: 'refs/heads/main',
         ref_type: 'branch', event_name: 'push', workflow_ref: `${repository}/.github/workflows/build.yml@refs/heads/main`,
-        environment: 'production', repo_property_standard: repository === 'whatwg/whatwg.org' ? 'false' : 'true',
+        environment: 'production',
+        repo_property_site: repository === 'whatwg/whatwg.org' ? 'whatwg.org' : `${repository.slice(7)}.spec.whatwg.org`,
         runner_environment: 'github-hosted', run_id: '1', ...overrides,
       }).setProtectedHeader({ alg: 'RS256', kid: 'k1' }).setIssuer(ISSUER)
         .setAudience(new URL(request.url).searchParams.get('audience') ?? '').setIssuedAt(now).setExpirationTime(now + 300)
@@ -232,7 +238,7 @@ describe('deploy, with the Worker', () => {
   const refused: Record<string, [string, Record<string, unknown>, RegExp]> = {
     'a job without the production environment': ['whatwg/dom', { environment: undefined },
                                                  /only the production environment deploys, not none/],
-    'a repository that isn\'t a standard': ['whatwg/sg', { repo_property_standard: 'false' }, /isn't a standard/],
+    'a repository without a site': ['whatwg/sg', { repo_property_site: undefined }, /no valid "site" custom property/],
     'another branch': ['whatwg/dom', { ref: 'refs/heads/x' }, /only refs\/heads\/main deploys/],
   };
   for (const [name, [repository, overrides, message]] of Object.entries(refused)) {
@@ -247,49 +253,98 @@ describe('deploy, with the Worker', () => {
   }
 });
 
-// A fake `aws` that logs its arguments and the credentials it got, and
-// answers `aws s3 ls` for keys containing "existing" as if they were there.
-function fakeAws(dir: string): { bin: string; log: string } {
+// A fake `aws` that logs its arguments and the credentials it got. Listing
+// keys answers as if R2 had the keys in `existing` (tab-separated, like the
+// real one), or "None".
+function fakeAws(dir: string, existing: string[] = []): { bin: string; log: string } {
   const bin = path.join(dir, 'bin');
   const log = path.join(dir, 'aws.log');
   fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(dir, 'existing'), existing.join('\n') + '\n');
   fs.writeFileSync(path.join(bin, 'aws'), `#!/bin/bash
 echo "$AWS_ACCESS_KEY_ID $*" >> "${log}"
-if [[ "$1 $2" == "s3 ls" && "$3" == *existing* ]]; then echo "PRE x"; fi
+env | cut -d= -f1 | sort > "${path.join(dir, 'aws.env')}"
+if [[ "$1 $2" == "s3api list-objects-v2" ]]; then
+  KEYS=$(grep -F -- "$6" "${path.join(dir, 'existing')}" | paste -sd '\t')
+  echo "\${KEYS:-None}"
+fi
 `, { mode: 0o755 });
   return { bin, log };
 }
 
+const AWS_ENV = { AWS_ACCESS_KEY_ID: 'AK', AWS_SECRET_ACCESS_KEY: 'SK', AWS_ENDPOINT_URL: 'https://r2' };
+
+function uploadSh(args: string[], env: Record<string, string> = {}) {
+  return execFile('bash', [path.join(ROOT, 'upload.sh'), ...args], { env: { PATH: process.env.PATH, ...env } });
+}
+
 describe('upload.sh', () => {
-  test('syncs each site, and uploads commit snapshots and review drafts only once', async () => {
+  test('syncs each site, and of commit snapshots and review drafts only uploads what isn\'t in R2', async () => {
     const dir = tempDir();
     const site = path.join(dir, 'dom.spec.whatwg.org');
-    fs.mkdirSync(path.join(site, 'commit-snapshots', 'new'), { recursive: true });
-    fs.mkdirSync(path.join(site, 'commit-snapshots', 'existing'), { recursive: true });
-    fs.mkdirSync(path.join(site, 'review-drafts'), { recursive: true });
-    fs.writeFileSync(path.join(site, 'review-drafts', '2026-01.html'), '');
-    const { bin, log } = fakeAws(dir);
-    await execFile('bash', [path.join(ROOT, 'upload.sh'), '--delete', `${site}/`], {
-      env: { PATH: `${bin}:${process.env.PATH}`, AWS_ACCESS_KEY_ID: 'AK', AWS_SECRET_ACCESS_KEY: 'SK',
-             AWS_ENDPOINT_URL: 'https://r2' },
-    });
+    for (const file of ['index.html', 'commit-snapshots/new/index.html', 'commit-snapshots/half/index.html',
+                        'commit-snapshots/half/image.png', 'commit-snapshots/done/index.html', 'review-drafts/2026-01.html',
+                        'review-drafts/2025-07.html']) {
+      fs.mkdirSync(path.dirname(path.join(site, file)), { recursive: true });
+      fs.writeFileSync(path.join(site, file), '');
+    }
+    const { bin, log } = fakeAws(dir, ['dom.spec.whatwg.org/commit-snapshots/half/index.html',
+                                       'dom.spec.whatwg.org/commit-snapshots/done/index.html',
+                                       'dom.spec.whatwg.org/review-drafts/2025-07.html']);
+    const { stdout } = await uploadSh(['--delete', `${site}/`], { PATH: `${bin}:${process.env.PATH}`, ...AWS_ENV });
     const dest = 's3://whatwg-sites/dom.spec.whatwg.org';
-    assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), [
-      `AK s3 sync --delete ${site}/ ${dest}/ --exclude commit-snapshots/* --exclude review-drafts/*`,
-      `AK s3 ls ${dest}/commit-snapshots/existing/`,
-      `AK s3 ls ${dest}/commit-snapshots/new/`,
-      `AK s3 sync ${site}/commit-snapshots/new/ ${dest}/commit-snapshots/new/`,
-      `AK s3 ls ${dest}/review-drafts/2026-01.html`,
-      `AK s3 cp ${site}/review-drafts/2026-01.html ${dest}/review-drafts/2026-01.html`,
+    const calls = fs.readFileSync(log, 'utf8').trim().split('\n');
+    assert.equal(calls[0], `AK s3 sync --no-follow-symlinks --delete ${site}/ ${dest}/ ` +
+                           '--exclude commit-snapshots/* --exclude review-drafts/*');
+    assert.deepEqual(calls.filter(c => c.includes(' cp ')).sort(), [
+      `AK s3 cp --no-follow-symlinks ${site}/commit-snapshots/half/image.png ${dest}/commit-snapshots/half/image.png`,
+      `AK s3 cp --no-follow-symlinks ${site}/commit-snapshots/new/index.html ${dest}/commit-snapshots/new/index.html`,
+      `AK s3 cp --no-follow-symlinks ${site}/review-drafts/2026-01.html ${dest}/review-drafts/2026-01.html`,
     ]);
+    assert.match(stdout, /commit-snapshots\/done: uploaded 0 files, 1 already in R2/);
     fs.rmSync(dir, { recursive: true });
   });
 
-  test('refuses to run without credentials or directories', async () => {
-    await assert.rejects(execFile('bash', [path.join(ROOT, 'upload.sh'), 'x'], { env: { PATH: process.env.PATH } }),
-                         /AWS_ACCESS_KEY_ID isn't set/);
-    await assert.rejects(execFile('bash', [path.join(ROOT, 'upload.sh'), '--delete'], { env: { PATH: process.env.PATH } }),
-                         /Usage/);
+  test('a review draft named like the start of another isn\'t mistaken for it', async () => {
+    const dir = tempDir();
+    const site = path.join(dir, 'dom.spec.whatwg.org');
+    fs.mkdirSync(path.join(site, 'review-drafts'), { recursive: true });
+    fs.writeFileSync(path.join(site, 'index.html'), '');
+    fs.writeFileSync(path.join(site, 'review-drafts', '2026-01'), '');
+    const { bin, log } = fakeAws(dir, ['dom.spec.whatwg.org/review-drafts/2026-01.html']);
+    await uploadSh([site], { PATH: `${bin}:${process.env.PATH}`, ...AWS_ENV });
+    assert.ok(fs.readFileSync(log, 'utf8').includes(' cp --no-follow-symlinks '));
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  const refused: Record<string, [(dir: string) => string[], RegExp]> = {
+    'no directories': [() => ['--delete'], /Usage/],
+    'the root directory (which would be an empty host)': [() => ['--delete', '/'], /isn't named after a whatwg.org host/],
+    'a directory not named after a whatwg.org host': [dir => [dir], /isn't named after a whatwg.org host/],
+    'a directory that doesn\'t exist': [dir => [path.join(dir, 'nope.whatwg.org')], /isn't a directory/],
+    'a site with a symlink': [dir => {
+      const site = path.join(dir, 'n.whatwg.org');
+      fs.mkdirSync(site);
+      fs.symlinkSync('/etc/passwd', path.join(site, 'x'));
+      return [site];
+    }, /contains symlinks/],
+    'an empty site with --delete': [dir => {
+      fs.mkdirSync(path.join(dir, 'n.whatwg.org', 'empty'), { recursive: true });
+      return ['--delete', path.join(dir, 'n.whatwg.org')];
+    }, /no files/],
+  };
+  for (const [name, [args, message]] of Object.entries(refused)) {
+    test(`refuses ${name}, before uploading anything`, async () => {
+      const dir = tempDir();
+      const { bin, log } = fakeAws(dir);
+      await assert.rejects(uploadSh(args(dir), { PATH: `${bin}:${process.env.PATH}`, ...AWS_ENV }), message);
+      assert.ok(!fs.existsSync(log), 'aws wasn\'t run');
+      fs.rmSync(dir, { recursive: true });
+    });
+  }
+
+  test('refuses to run without credentials', async () => {
+    await assert.rejects(uploadSh(['n.whatwg.org']), /AWS_ACCESS_KEY_ID isn't set/);
   });
 });
 
@@ -339,8 +394,12 @@ describe('action.yml', () => {
       assert.deepEqual(requests, ['GET /token?api-version=2.0&audience=whatwg-sites', 'POST /sts']);
       const site = path.join(dir, 'dom.spec.whatwg.org');
       assert.equal(fs.readFileSync(log, 'utf8').split('\n')[0],
-                   `AK s3 sync --delete ${site}/ s3://whatwg-sites/dom.spec.whatwg.org/ ` +
+                   `AK s3 sync --no-follow-symlinks --delete ${site}/ s3://whatwg-sites/dom.spec.whatwg.org/ ` +
                    '--exclude commit-snapshots/* --exclude review-drafts/*');
+      // upload.sh and aws get the credentials, but not the OIDC request token.
+      const env = fs.readFileSync(path.join(dir, 'aws.env'), 'utf8').split('\n');
+      assert.ok(env.includes('AWS_SESSION_TOKEN'));
+      assert.ok(!env.some(name => name.startsWith('ACTIONS_')), env.join(' '));
     } finally {
       server.close();
       fs.rmSync(dir, { recursive: true });

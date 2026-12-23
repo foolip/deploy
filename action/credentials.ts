@@ -36,17 +36,20 @@ export interface Credentials {
   expiresInSeconds: number;
 }
 
-// The sts Worker must be reached over https, or the OIDC token would travel in
-// the clear; http is only allowed to the local machine, for tests.
+// The OIDC token only goes to the sts Worker, or to the local machine (for
+// tests): nothing else can be made to receive it.
 export function checkUrl(url: string): void {
   const { protocol, hostname } = new URL(url);
-  if (protocol !== 'https:' && !(protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(hostname))) {
-    throw new ActionError(`${url} isn't https`);
-  }
+  const local = ['127.0.0.1', 'localhost', '[::1]'].includes(hostname) && ['http:', 'https:'].includes(protocol);
+  if (url !== DEFAULT_URL && !local) throw new ActionError(`${url} isn't the sts Worker`);
 }
 
-// Both requests fail on a redirect, and after TIMEOUT_MS.
-const options = { redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) } as const;
+// Each request fails on a redirect, and after TIMEOUT_MS.
+function options() {
+  return { redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) } as const;
+}
+
+const ENDPOINT = /^https:\/\/[0-9a-f]{32}\.r2\.cloudflarestorage\.com$/;
 
 // Throws ActionError for anything that goes wrong.
 export async function getCredentials({ env, fetch, mask, url }: CredentialsDeps): Promise<Credentials> {
@@ -57,7 +60,7 @@ export async function getCredentials({ env, fetch, mask, url }: CredentialsDeps)
   const tokenUrl = new URL(env.ACTIONS_ID_TOKEN_REQUEST_URL);
   tokenUrl.searchParams.set('audience', AUDIENCE);
   const tokenResponse = await fetch(tokenUrl, {
-    ...options,
+    ...options(),
     headers: { authorization: `Bearer ${env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
   }).catch(e => { throw new ActionError(`Couldn't get an OIDC token from GitHub Actions: ${e}`); });
   const token = (await tokenResponse.json().catch(() => null) as { value?: unknown } | null)?.value;
@@ -67,7 +70,7 @@ export async function getCredentials({ env, fetch, mask, url }: CredentialsDeps)
   mask(token);
 
   const response = await fetch(url, {
-    ...options,
+    ...options(),
     method: 'POST',
     headers: { authorization: `Bearer ${token}` },
   }).catch(e => { throw new ActionError(`Couldn't reach ${url}: ${e}`); });
@@ -87,7 +90,11 @@ export async function getCredentials({ env, fetch, mask, url }: CredentialsDeps)
       throw new ActionError(`The response from ${url} has no valid ${field}`);
     }
   }
-  if (!Array.isArray(result.prefixes) || !result.prefixes.every(p => typeof p === 'string') ||
+  if (!ENDPOINT.test(result.endpoint as string)) {
+    throw new ActionError(`The response from ${url} has an endpoint that isn't R2's: ${result.endpoint}`);
+  }
+  if (!Array.isArray(result.prefixes) || result.prefixes.length === 0 ||
+      !result.prefixes.every(p => typeof p === 'string' && /^[a-z0-9.-]+\/$/.test(p)) ||
       typeof result.expiresInSeconds !== 'number') {
     throw new ActionError(`The response from ${url} has no valid prefixes or expiresInSeconds`);
   }

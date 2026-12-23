@@ -2,22 +2,16 @@
 // credentials for this repository's sites and runs upload.sh with them. The
 // credentials only exist in this process and the upload's: they're never
 // written to $GITHUB_ENV, so no other step sees them.
-import path from 'node:path';
-import { ActionError, getCredentials } from './credentials.js';
+import { getCredentials } from './credentials.js';
 import { prepareSites } from './sites.js';
 export async function deploy(artifact, deps) {
-    const sites = prepareSites(deps.env.GITHUB_REPOSITORY, artifact, deps);
     const credentials = await getCredentials(deps);
     deps.log(`Got R2 credentials for ${credentials.prefixes.join(' ')}, valid for ${credentials.expiresInSeconds} seconds`);
-    // Nothing is uploaded unless all of it can be.
-    const uncovered = sites.directories.map(d => path.basename(d)).filter(host => !credentials.prefixes.includes(`${host}/`));
-    if (uncovered.length > 0) {
-        throw new ActionError(`The artifact has sites the credentials don't cover: ${uncovered.join(', ')}`);
-    }
+    const directories = prepareSites(artifact, credentials.prefixes, deps);
     // Every site is synced with --delete: what the build no longer produces
     // goes, except commit snapshots and review drafts, which upload.sh never
     // deletes.
-    await deps.upload(['--delete', ...sites.directories], {
+    await deps.upload(['--delete', ...directories], {
         AWS_ACCESS_KEY_ID: credentials.accessKeyId,
         AWS_SECRET_ACCESS_KEY: credentials.secretAccessKey,
         AWS_SESSION_TOKEN: credentials.sessionToken,
