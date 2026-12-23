@@ -2,14 +2,18 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test \"test/**/*.test.js\"",
-    "standards": "node tools/standards.js",
-    "build": "wrangler deploy --dry-run --outdir dist",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc -p tsconfig.json",
+    "build:action": "tsc -p tsconfig.action.json",
+    "standards": "node tools/standards.ts",
+    "build": "wrangler deploy --dry-run --outdir out",
     "deploy": "wrangler deploy",
     "dev": "wrangler dev"
   },
   "devDependencies": {
+    "@types/node": "24.19.5",
     "jose": "6.3.1",
+    "typescript": "7.1.2",
     "wrangler": "4.176.2"
   }
 }

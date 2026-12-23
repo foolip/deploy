@@ -1,0 +1,12 @@
+// Compiles the action into dist/, which action.yml runs and which is
+// committed (npm run build:action; CI checks that it's up to date).
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "action",
+    "outDir": "dist",
+    "removeComments": false
+  },
+  "include": ["action"]
+}

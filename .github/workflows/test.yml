@@ -17,8 +17,15 @@ jobs:
     - uses: actions/checkout@v6
     - uses: actions/setup-node@v4
       with:
-        node-version: 24
+        node-version-file: .node-version
     - run: npm ci
+    # src/index.ts imports standards.json, which is generated from db.json.
+    - run: npm run standards
+    - run: npm run typecheck
+    - name: Check that dist/ matches action/
+      run: |
+        npm run build:action
+        git diff --exit-code dist/ || { echo "dist/ is out of date: run npm run build:action and commit it" >&2; exit 1; }
     - run: npm test
     - name: Bundle with wrangler (dry run)
       run: npm run build

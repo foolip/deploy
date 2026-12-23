@@ -1,27 +1,44 @@
 import { test, describe, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import { promisify } from 'node:util';
+import { execFile as execFileCallback } from 'node:child_process';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { SignJWT, generateKeyPair, exportJWK, createLocalJWKSet } from 'jose';
-import { getCredentials, expandHosts, ActionError, AUDIENCE, DEFAULT_URL } from '../action/credentials.js';
-import { handle, standardHosts, ISSUER } from '../src/credentials.js';
+import type { CryptoKey, JWTVerifyGetKey } from 'jose';
+import { getCredentials, expandHosts, ActionError, AUDIENCE, DEFAULT_URL } from '../action/credentials.ts';
+import { handle, standardHosts, ISSUER } from '../src/credentials.ts';
+import type { Deps } from '../src/credentials.ts';
+import type { CredentialsResponse } from '../action/protocol.ts';
 
-const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = path.join(import.meta.dirname, '..');
+const execFile = promisify(execFileCallback);
 const TOKEN_URL = 'https://pipelines.example/idtoken?api-version=2.0';
 const GITHUB_ENV = { ACTIONS_ID_TOKEN_REQUEST_URL: TOKEN_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token' };
 const WHATWG_ORG_DIRECTORIES = ['.github', 'whatwg.org', 'forums.whatwg.org', 'n.whatwg.org', 'resources.whatwg.org',
                                 'node_modules'];
 
-function json(body, status = 200) {
+function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status });
 }
 
 // Runs getCredentials with the given environment, answering the OIDC token
 // request with `token` and the sts request with `sts(request)`.
-async function run({ env = {}, token = 'oidc-token', sts, directories = [] } = {}) {
-  const requests = [];
-  const masked = [];
+type Handler = (request: Request) => Response | Promise<Response>;
+
+interface RunOptions {
+  env?: Record<string, string>;
+  token?: string | Handler;
+  sts?: Handler;
+  directories?: string[];
+}
+
+async function run({ env = {}, token = 'oidc-token', sts = () => assert.fail('no sts'), directories = [] }: RunOptions = {}) {
+  const requests: Request[] = [];
+  const masked: string[] = [];
   const result = await getCredentials({
     env: { ...GITHUB_ENV, ...env },
     fetch: async (url, init = {}) => {
@@ -38,7 +55,7 @@ async function run({ env = {}, token = 'oidc-token', sts, directories = [] } = {
   return { result, requests, masked };
 }
 
-const CREDENTIALS = {
+const CREDENTIALS: CredentialsResponse = {
   endpoint: 'https://acct.r2.cloudflarestorage.com', bucket: 'whatwg-sites', prefixes: ['dom.spec.whatwg.org/'],
   expiresInSeconds: 3600, accessKeyId: 'AK', secretAccessKey: 'SK', sessionToken: 'ST',
 };
@@ -46,7 +63,7 @@ const CREDENTIALS = {
 describe('getCredentials', () => {
   test('asks GitHub for a token for the whatwg-sites audience, and sts for credentials', async () => {
     const { result, requests, masked } = await run({ sts: () => json(CREDENTIALS) });
-    const [tokenRequest, stsRequest] = requests;
+    const [tokenRequest, stsRequest] = requests as [Request, Request];
     assert.equal(new URL(tokenRequest.url).searchParams.get('audience'), AUDIENCE);
     assert.equal(new URL(tokenRequest.url).searchParams.get('api-version'), '2.0');
     assert.equal(tokenRequest.headers.get('authorization'), 'Bearer request-token');
@@ -66,16 +83,16 @@ describe('getCredentials', () => {
       env: { INPUT_HOSTS: ' whatwg.org  *.whatwg.org ' }, directories: WHATWG_ORG_DIRECTORIES,
       sts: () => json(CREDENTIALS),
     });
-    assert.deepEqual(JSON.parse(await requests[1].text()),
+    assert.deepEqual(JSON.parse(await requests[1]!.text()),
                      { hosts: ['whatwg.org', 'forums.whatwg.org', 'n.whatwg.org', 'resources.whatwg.org'] });
   });
 
   test('uses the url input', async () => {
     const { requests } = await run({ env: { INPUT_URL: 'https://sts.example/' }, sts: () => json(CREDENTIALS) });
-    assert.equal(requests[1].url, 'https://sts.example/');
+    assert.equal(requests[1]!.url, 'https://sts.example/');
   });
 
-  const failures = {
+  const failures: Record<string, [RunOptions, RegExp]> = {
     'without id-token permission': [{ env: { ACTIONS_ID_TOKEN_REQUEST_URL: '' } }, /id-token: write/],
     'when GitHub gives no token': [{ token: () => json({}, 500) }, /OIDC token/],
     'when GitHub\'s answer isn\'t JSON': [{ token: () => new Response('<html>') }, /OIDC token/],
@@ -115,41 +132,41 @@ describe('expandHosts', () => {
 describe('with the Worker', () => {
   // The action against the Worker's own handler, with tokens signed by a
   // local key in place of GitHub's, and a fake Cloudflare API.
-  let key, jwks;
+  let key: { privateKey: CryptoKey; publicKey: CryptoKey }, jwks: JWTVerifyGetKey;
   before(async () => {
     key = await generateKeyPair('RS256');
     jwks = createLocalJWKSet({ keys: [{ ...(await exportJWK(key.publicKey)), kid: 'k1', alg: 'RS256' }] });
   });
 
   // What GitHub would put in the token, for the audience that was asked for.
-  function githubToken(repository, overrides = {}) {
-    return async request => {
+  function githubToken(repository: string, overrides: Record<string, unknown> = {}): Handler {
+    return async (request: Request) => {
       const now = Math.floor(Date.now() / 1000);
       const value = await new SignJWT({
         repository, repository_owner: 'whatwg', repository_owner_id: '2226336', ref: 'refs/heads/main',
         ref_type: 'branch', event_name: 'push', workflow_ref: `${repository}/.github/workflows/build.yml@refs/heads/main`,
         runner_environment: 'github-hosted', run_id: '1', ...overrides,
       }).setProtectedHeader({ alg: 'RS256', kid: 'k1' }).setIssuer(ISSUER)
-        .setAudience(new URL(request.url).searchParams.get('audience')).setIssuedAt(now).setExpirationTime(now + 300)
+        .setAudience(new URL(request.url).searchParams.get('audience') ?? '').setIssuedAt(now).setExpirationTime(now + 300)
         .sign(key.privateKey);
       return json({ value });
     };
   }
 
   function worker() {
-    const issued = [];
+    const issued: string[][] = [];
     const env = { ACCOUNT_ID: 'acct', API_TOKEN: 'api', PARENT_ACCESS_KEY_ID: 'parent', BUCKET: 'whatwg-sites',
                   AUDIENCE: 'whatwg-sites', TTL_SECONDS: '3600' };
-    const deps = {
+    const deps: Deps = {
       jwks,
       standards: standardHosts({ workstreams: [{ standards: [{ href: 'https://dom.spec.whatwg.org/' }] }] }),
-      fetch: async (url, init) => {
-        issued.push(JSON.parse(init.body).prefixes);
+      fetch: async (_url, init) => {
+        issued.push(JSON.parse(String(init?.body)).prefixes);
         return json({ success: true, result: { accessKeyId: 'AK', secretAccessKey: 'SK', sessionToken: 'ST' } });
       },
       log: () => {},
     };
-    return { issued, sts: request => handle(request, env, deps) };
+    return { issued, sts: (request: Request) => handle(request, env, deps) };
   }
 
   test('a standard gets credentials for its host', async () => {
@@ -181,7 +198,7 @@ describe('with the Worker', () => {
   test('a token for another audience fails', async () => {
     const { sts } = worker();
     const token = githubToken('whatwg/dom');
-    const otherAudience = request => {
+    const otherAudience = (request: Request) => {
       const url = new URL(request.url);
       url.searchParams.set('audience', 'sts.amazonaws.com');
       return token(new Request(url));
@@ -191,15 +208,54 @@ describe('with the Worker', () => {
 });
 
 describe('action.yml', () => {
-  test('runs action/index.js, which only imports Node built-ins and its own files', () => {
+  test('runs dist/index.js on node24, and the action only imports Node built-ins and its own files', () => {
     const yml = fs.readFileSync(path.join(ROOT, 'action.yml'), 'utf8');
     assert.match(yml, /^ {2}using: node24$/m);
-    assert.match(yml, /^ {2}main: action\/index\.js$/m);
-    for (const file of fs.readdirSync(path.join(ROOT, 'action'))) {
-      const source = fs.readFileSync(path.join(ROOT, 'action', file), 'utf8');
-      for (const [, specifier] of source.matchAll(/^import .* from '([^']+)';$/gm)) {
-        assert.ok(specifier.startsWith('node:') || specifier.startsWith('./'), `${file} imports ${specifier}`);
+    assert.match(yml, /^ {2}main: dist\/index\.js$/m);
+    for (const dir of ['action', 'dist']) {
+      for (const file of fs.readdirSync(path.join(ROOT, dir))) {
+        const source = fs.readFileSync(path.join(ROOT, dir, file), 'utf8');
+        for (const [, specifier = ''] of source.matchAll(/^import (?!type ).* from '([^']+)';$/gm)) {
+          assert.ok(specifier.startsWith('node:') || specifier.startsWith('./'), `${dir}/${file} imports ${specifier}`);
+        }
       }
+    }
+  });
+
+  test('dist/index.js gets credentials and writes them to $GITHUB_ENV', async () => {
+    // A local stand-in for GitHub's token endpoint and sts.
+    const requests: string[] = [];
+    const server = http.createServer((request, response) => {
+      requests.push(`${request.method} ${request.url}`);
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify(request.method === 'GET' ? { value: 'oidc-token' } : CREDENTIALS));
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sts-'));
+    try {
+      const githubEnv = path.join(dir, 'github-env');
+      fs.writeFileSync(githubEnv, '');
+      const { stdout } = await execFile(process.execPath, [path.join(ROOT, 'dist/index.js')], {
+        cwd: dir,
+        env: {
+          PATH: process.env.PATH,
+          GITHUB_ENV: githubEnv,
+          ACTIONS_ID_TOKEN_REQUEST_URL: `http://127.0.0.1:${port}/token?api-version=2.0`,
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
+          INPUT_HOSTS: '',
+          INPUT_URL: `http://127.0.0.1:${port}/sts`,
+        },
+      });
+      assert.match(stdout, /::add-mask::oidc-token\n::add-mask::SK\n::add-mask::ST\n/);
+      assert.deepEqual(fs.readFileSync(githubEnv, 'utf8').split('\n'), [
+        'AWS_ACCESS_KEY_ID=AK', 'AWS_SECRET_ACCESS_KEY=SK', 'AWS_SESSION_TOKEN=ST',
+        'AWS_ENDPOINT_URL=https://acct.r2.cloudflarestorage.com', '',
+      ]);
+      assert.deepEqual(requests, ['GET /token?api-version=2.0&audience=whatwg-sites', 'POST /sts']);
+    } finally {
+      server.close();
+      fs.rmSync(dir, { recursive: true });
     }
   });
 });

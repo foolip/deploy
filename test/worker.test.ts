@@ -1,7 +1,9 @@
 import { test, describe, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { SignJWT, generateKeyPair, exportJWK, createLocalJWKSet } from 'jose';
-import { handle, prefixesFor, standardHosts, ISSUER } from '../src/credentials.js';
+import type { CryptoKey, JWTVerifyGetKey } from 'jose';
+import { handle, prefixesFor, standardHosts, ISSUER } from '../src/credentials.ts';
+import type { Claims, Deps } from '../src/credentials.ts';
 
 // A db.json as whatwg/sg has it, reduced to what standardHosts() reads.
 const DB = { workstreams: [
@@ -21,7 +23,7 @@ const ENV = {
 };
 
 // Claims as GitHub sets them for a push to main in whatwg/fullscreen.
-function claims(overrides = {}) {
+function claims(overrides: Record<string, unknown> = {}): Claims {
   const repository = overrides.repository ?? 'whatwg/fullscreen';
   return {
     repository,
@@ -41,35 +43,48 @@ function claims(overrides = {}) {
   };
 }
 
-let key, otherKey, jwks;
+let key: CryptoKeyPair, otherKey: CryptoKeyPair, jwks: JWTVerifyGetKey;
+type CryptoKeyPair = { privateKey: CryptoKey; publicKey: CryptoKey };
 before(async () => {
   key = await generateKeyPair('RS256');
   otherKey = await generateKeyPair('RS256');
   jwks = createLocalJWKSet({ keys: [{ ...(await exportJWK(key.publicKey)), kid: 'k1', alg: 'RS256' }] });
 });
 
-async function sign(payload, { signingKey = key.privateKey, issuer = ISSUER, audience = 'whatwg-sites',
-                                iat = Math.floor(Date.now() / 1000), exp = iat + 300, alg = 'RS256' } = {}) {
+interface SignOptions {
+  signingKey?: CryptoKey;
+  issuer?: string | null;
+  audience?: string | null;
+  iat?: number;
+  exp?: number;
+}
+
+async function sign(payload: Record<string, unknown>, options: SignOptions = {}): Promise<string> {
+  const { signingKey = key.privateKey, issuer = ISSUER, audience = 'whatwg-sites' } = options;
+  const iat = options.iat ?? Math.floor(Date.now() / 1000);
+  const exp = options.exp ?? iat + 300;
+  const alg = 'RS256';
   let jwt = new SignJWT(payload).setProtectedHeader({ alg, kid: 'k1' }).setIssuedAt(iat).setExpirationTime(exp);
   if (issuer) jwt = jwt.setIssuer(issuer);
   if (audience) jwt = jwt.setAudience(audience);
   return jwt.sign(signingKey);
 }
 
-function setup(apiResponse = { success: true, result: { accessKeyId: 'AK', secretAccessKey: 'SK', sessionToken: 'ST' } },
+function setup(apiResponse: unknown = { success: true, result: { accessKeyId: 'AK', secretAccessKey: 'SK', sessionToken: 'ST' } },
                apiStatus = 200) {
-  const calls = [];
-  const logs = [];
-  const deps = {
+  const calls: { url: string; init: RequestInit & { headers: Record<string, string> }; body: any }[] = [];
+  const logs: Record<string, any>[] = [];
+  const deps: Deps = {
     jwks,
     standards: STANDARDS,
     fetch: async (url, init) => {
-      calls.push({ url, init, body: JSON.parse(init.body) });
+      calls.push({ url: String(url), init: init as RequestInit & { headers: Record<string, string> },
+                   body: JSON.parse(String(init?.body)) });
       return new Response(JSON.stringify(apiResponse), { status: apiStatus });
     },
     log: entry => logs.push(entry),
   };
-  const request = (token, init = {}) => handle(new Request('https://x/', {
+  const request = (token: string | null, init: RequestInit = {}) => handle(new Request('https://x/', {
     method: 'POST', headers: token ? { authorization: `Bearer ${token}` } : {}, ...init,
   }), ENV, deps);
   return { calls, logs, request };
@@ -91,9 +106,9 @@ describe('issues credentials', () => {
       sessionToken: 'ST',
     });
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, 'https://api.cloudflare.com/client/v4/accounts/acct/r2/temp-access-credentials');
-    assert.equal(calls[0].init.headers.authorization, 'Bearer api-token');
-    assert.deepEqual(calls[0].body, {
+    assert.equal(calls[0]!.url, 'https://api.cloudflare.com/client/v4/accounts/acct/r2/temp-access-credentials');
+    assert.equal(calls[0]!.init.headers.authorization, 'Bearer api-token');
+    assert.deepEqual(calls[0]!.body, {
       bucket: 'whatwg-sites',
       parentAccessKeyId: 'parent',
       permission: 'object-read-write',
@@ -101,7 +116,7 @@ describe('issues credentials', () => {
       ttlSeconds: 900,
     });
     assert.equal(logs.length, 1);
-    assert.deepEqual(logs[0].issued, ['fullscreen.spec.whatwg.org/']);
+    assert.deepEqual(logs[0]!.issued, ['fullscreen.spec.whatwg.org/']);
     assert.ok(!JSON.stringify(logs).includes('SK'), 'secrets are not logged');
   });
 
@@ -109,13 +124,13 @@ describe('issues credentials', () => {
     const { calls, request } = setup();
     const response = await request(await sign(claims()), { body: '{"hosts": ["fullscreen.spec.whatwg.org"]}' });
     assert.equal(response.status, 200);
-    assert.deepEqual(calls[0].body.prefixes, ['fullscreen.spec.whatwg.org/']);
+    assert.deepEqual(calls[0]!.body.prefixes, ['fullscreen.spec.whatwg.org/']);
   });
 
   test('a standard only needs to be in db.json', async () => {
     const { calls, request } = setup();
     assert.equal((await request(await sign(claims({ repository: 'whatwg/new-thing' })))).status, 200);
-    assert.deepEqual(calls[0].body.prefixes, ['new-thing.spec.whatwg.org/']);
+    assert.deepEqual(calls[0]!.body.prefixes, ['new-thing.spec.whatwg.org/']);
   });
 
   test('whatwg.org gets the hosts it names (its directories)', async () => {
@@ -125,7 +140,7 @@ describe('issues credentials', () => {
     const response = await request(await sign(claims({ repository: 'whatwg/whatwg.org' })),
                                    { body: JSON.stringify({ hosts }) });
     assert.equal(response.status, 200);
-    assert.deepEqual(calls[0].body.prefixes, hosts.map(h => `${h}/`));
+    assert.deepEqual(calls[0]!.body.prefixes, hosts.map(h => `${h}/`));
   });
 
   for (const event of ['workflow_dispatch', 'repository_dispatch']) {
@@ -166,7 +181,7 @@ describe('refuses', () => {
       assert.equal(response.status, 403);
       assert.equal(calls.length, 0);
       assert.equal(logs.length, 1);
-      assert.ok(logs[0].refused);
+      assert.ok(logs[0]!.refused);
     });
   }
 
@@ -201,8 +216,8 @@ describe('refuses', () => {
     });
   }
 
-  const invalid = {
-    'a token signed by another key': { signingKey: () => otherKey.privateKey },
+  const invalid: Record<string, SignOptions | (() => SignOptions)> = {
+    'a token signed by another key': () => ({ signingKey: otherKey.privateKey }),
     'another issuer': { issuer: 'https://evil.example' },
     'no issuer': { issuer: null },
     'another audience': { audience: 'sts.amazonaws.com' },
@@ -213,9 +228,7 @@ describe('refuses', () => {
   for (const [name, options] of Object.entries(invalid)) {
     test(name, async () => {
       const { calls, request } = setup();
-      const opts = { ...options };
-      if (typeof opts.signingKey === 'function') opts.signingKey = opts.signingKey();
-      const response = await request(await sign(claims(), opts));
+      const response = await request(await sign(claims(), typeof options === 'function' ? options() : options));
       assert.equal(response.status, 401);
       assert.equal(calls.length, 0);
     });
@@ -223,7 +236,7 @@ describe('refuses', () => {
 
   test('an unsigned token (alg none)', async () => {
     const { calls, request } = setup();
-    const b64 = o => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
     const now = Math.floor(Date.now() / 1000);
     const token = `${b64({ alg: 'none' })}.${b64({ ...claims(), iss: ISSUER, aud: 'whatwg-sites', iat: now, exp: now + 300 })}.`;
     assert.equal((await request(token)).status, 401);
@@ -271,7 +284,8 @@ describe('failures', () => {
 
 describe('prefixesFor', () => {
   test('only gives prefixes ending in a hostname and /', () => {
-    for (const [repository, hosts] of [['whatwg/dom', undefined], ['whatwg/whatwg.org', ['whatwg.org', 'n.whatwg.org']]]) {
+    const cases: [string, string[] | undefined][] = [['whatwg/dom', undefined], ['whatwg/whatwg.org', ['whatwg.org', 'n.whatwg.org']]];
+    for (const [repository, hosts] of cases) {
       for (const p of prefixesFor(claims({ repository }), hosts, STANDARDS)) {
         assert.match(p, /^([a-z0-9-]+\.)+[a-z]+\/$/);
       }

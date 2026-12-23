@@ -20,31 +20,56 @@ deploys by hand with an R2 API token. The sites themselves are served by the
 
 ## Using the action
 
+The credentials go to a separate deploy job, after the build job, so that none
+of the build's tools and dependencies run while they exist, or can ask for an
+OIDC token of their own:
+
 ```yaml
 jobs:
   build:
+    name: Build
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
+    steps:
+    # ... checkout and build into <host>/ ...
+    - uses: actions/upload-artifact@v7
+      if: github.ref == 'refs/heads/main'
+      with:
+        name: site
+        path: <host>
+        retention-days: 1
+  deploy:
+    name: Deploy
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
       id-token: write
     steps:
-    # ... checkout and build ...
-    - name: Get R2 credentials
-      if: github.ref == 'refs/heads/main'
-      uses: whatwg/sts@main
+    - uses: actions/download-artifact@v8
+      with:
+        name: site
+        path: <host>
+    - uses: whatwg/sts@main
       # whatwg/whatwg.org only:
       # with:
       #   hosts: whatwg.org *.whatwg.org
-    - run: make deploy
+    - run: |
+        curl --fail --silent --show-error --remote-name https://resources.whatwg.org/build/upload.sh
+        bash upload.sh <host>
 ```
 
-`github.ref` is `refs/pull/…/merge` for pull requests, so they skip the step
-and deploy nothing. `hosts` is only for whatwg/whatwg.org: a word with `*`
-matches the workspace's directory names. A standard always gets its own host.
+`github.ref` is `refs/pull/…/merge` for pull requests, so they don't deploy.
+`hosts` is only for whatwg/whatwg.org: a word with `*` matches the
+workspace's directory names. A standard always gets its own host.
+`upload.sh` (in whatwg/whatwg.org) only needs the `AWS_*` variables, so the
+same upload works by hand with an R2 API token.
 
 ## Who gets credentials
 
 The Worker gives credentials only when all of these hold, by exact comparison
-(see `src/credentials.js`):
+(see `src/credentials.ts`):
 
 - the token is signed by GitHub Actions' key, for the audience `whatwg-sites`,
   and is at most 15 minutes old;
@@ -59,8 +84,8 @@ The Worker gives credentials only when all of these hold, by exact comparison
 - the runner is GitHub-hosted.
 
 Every GitHub repository's jobs get tokens from the same issuer, so these checks
-are what keeps everyone else out. `test/worker.test.js` tries forged and
-hostile tokens against them, and `test/action.test.js` runs the action against
+are what keeps everyone else out. `test/worker.test.ts` tries forged and
+hostile tokens against them, and `test/action.test.ts` runs the action against
 the Worker itself. Every issued and refused request is logged (in the Worker's
 logs, with the repository and run ID).
 
@@ -78,7 +103,7 @@ directory names, as R2 can't scope credentials to a wildcard), never
 `*.spec.whatwg.org`.
 
 The list of standards is read from whatwg/sg's `db.json` at build time:
-wrangler runs `tools/standards.js` before building the Worker, which writes
+wrangler runs `tools/standards.ts` before building the Worker, which writes
 `standards.json` (not committed). So a new standard can deploy once it's in
 `db.json` and the Worker has been deployed again (`npm run deploy`, or retrying
 the latest build in Workers Builds, since a change to whatwg/sg doesn't trigger
@@ -88,13 +113,20 @@ one). Nothing is needed in GitHub.
 
 ```sh
 npm ci
-npm test        # the Worker and the action, without network access
-npm run build   # bundle the Worker (dry run); fetches db.json
+npm test               # the Worker and the action, without network access
+npm run standards      # writes standards.json from db.json, needed by:
+npm run typecheck      # tsc, for everything
+npm run build:action   # compiles action/ into dist/, which is committed
+npm run build          # bundles the Worker (dry run)
 ```
 
-The action runs from the repository as checked out, without `node_modules`, so
-`action/` may only import Node's built-in modules (a test checks this). jose
-and wrangler are only needed for the Worker and the tests.
+Everything is TypeScript, limited to syntax that can be erased: Node (22.18
+and later) runs the `.ts` files directly, and wrangler bundles the Worker from
+them. The action is the exception: GitHub runs it from the repository as
+checked out, with plain Node and without `node_modules`, so `action/` is
+compiled into `dist/` (committed, and CI fails if it's out of date), and may
+only import Node's built-in modules (a test checks this). jose and wrangler
+are only needed for the Worker and the tests.
 
 ## Setup
 
@@ -120,7 +152,7 @@ One-time, in the `whatwg` Cloudflare account:
 It is served at `https://sts.whatwg.workers.dev/`, the action's default. Once
 the whatwg.org zone is on Cloudflare, it moves to `https://sts.whatwg.org/`:
 add that as a Custom Domain in `wrangler.jsonc`, change `DEFAULT_URL` in
-`action/credentials.js` (workflows use the action from `main`, so that's the
+`action/credentials.ts` (workflows use the action from `main`, so that's the
 only client change), then turn off `workers_dev`.
 
 Only `main` may deploy the Worker. A version built from any other branch would

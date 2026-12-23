@@ -15,14 +15,14 @@
   // Served at https://sts.whatwg.workers.dev/ for now. Once the whatwg.org
   // zone is on Cloudflare, it moves to https://sts.whatwg.org/: add
   // { "pattern": "sts.whatwg.org", "custom_domain": true } to routes, change
-  // DEFAULT_URL in action/credentials.js, and then set workers_dev to false.
+  // DEFAULT_URL in action/credentials.ts, and then set workers_dev to false.
   "name": "sts",
-  "main": "src/index.js",
+  "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
   // Writes standards.json (the standards that may deploy) from whatwg/sg's
   // db.json before every build, so deploying picks up new standards. Runs in
   // the directory wrangler was started in, which must be this one.
-  "build": { "command": "node tools/standards.js" },
+  "build": { "command": "node tools/standards.ts" },
   "workers_dev": true,
   // A version uploaded without being deployed (e.g. a Workers Builds build of
   // a branch other than main) would run with the real secrets, so it must not
@@ -31,7 +31,7 @@
   "routes": [],
   "vars": {
     "BUCKET": "whatwg-sites",
-    // Must match AUDIENCE in action/credentials.js.
+    // Must match AUDIENCE in action/credentials.ts.
     "AUDIENCE": "whatwg-sites",
     // Long enough for a whole build and upload (whatwg.org syncs ~88k files),
     // as the credentials are fetched before the build step.
