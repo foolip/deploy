@@ -1,28 +1,29 @@
-# sts
+# deploy
 
-Short-lived credentials for deploying WHATWG sites to Cloudflare R2, without
-upload secrets in GitHub. Two halves, kept together so they change and are
-tested together:
-
-- **The `sts` Worker** (a security token service): a GitHub Actions job sends
-  it its OIDC token (a JWT, signed by GitHub, saying which repository, branch,
-  event and workflow file the job runs), and gets back R2 credentials that
-  expire after an hour and can only write that repository's hostnames in the
-  `whatwg-sites` bucket.
-- **The action** (`action.yml`), run as a workflow step before the deploy: it
-  does the exchange and sets `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
-  `AWS_SESSION_TOKEN` and `AWS_ENDPOINT_URL` for the steps after it.
-
-The deploy scripts only see those `AWS_*` variables, the same as when someone
-deploys by hand with an R2 API token. The sites themselves are served by the
-`whatwg-sites` Worker in
+Deploys WHATWG sites to the `whatwg-sites` Cloudflare R2 bucket from GitHub
+Actions, without upload secrets in GitHub. The sites are served from the
+bucket by the `whatwg-sites` Worker in
 [whatwg/misc-server](https://github.com/whatwg/misc-server/tree/main/cloudflare).
+Three parts, kept together so they change and are tested together:
+
+- **The action** (`action.yml`): the whole deploy step. It downloads the
+  build artifact, gets short-lived R2 credentials for this repository's sites
+  in exchange for the job's OIDC token (a JWT, signed by GitHub, saying which
+  repository, branch, event and workflow file the job runs), and runs
+  `upload.sh` with them. The credentials never leave the action: they aren't
+  written to `$GITHUB_ENV`, so no other step sees them.
+- **The `sts` Worker** (a security token service): checks the OIDC token and
+  returns R2 credentials that expire after an hour and can only write that
+  repository's hostnames.
+- **`upload.sh`**: uploads directories named after their hosts. It only needs
+  the standard `AWS_*` variables, so deploying by hand works the same with an
+  R2 API token.
 
 ## Using the action
 
-The credentials go to a separate deploy job, after the build job, so that none
-of the build's tools and dependencies run while they exist, or can ask for an
-OIDC token of their own:
+The deploy is a job of its own, after the build job, so that none of the
+build's tools and dependencies run while the credentials exist, or can ask for
+an OIDC token of their own:
 
 ```yaml
 jobs:
@@ -32,12 +33,13 @@ jobs:
     permissions:
       contents: read
     steps:
-    # ... checkout and build into <host>/ ...
+    # ... checkout and build ...
     - uses: actions/upload-artifact@v7
       if: github.ref == 'refs/heads/main'
       with:
         name: site
-        path: <host>
+        path: dom.spec.whatwg.org   # whatwg/whatwg.org: whatwg.org and *.whatwg.org
+        include-hidden-files: true
         retention-days: 1
   deploy:
     name: Deploy
@@ -48,18 +50,15 @@ jobs:
     permissions:
       id-token: write
     steps:
-    - uses: actions/download-artifact@v8
-      with:
-        name: site
-        path: <host>
-    - uses: whatwg/sts@main
-      # whatwg/whatwg.org only:
-      # with:
-      #   hosts: whatwg.org *.whatwg.org
-    - run: |
-        curl --fail --silent --show-error --remote-name https://resources.whatwg.org/build/upload.sh
-        bash upload.sh <host>
+    - uses: whatwg/deploy@main
 ```
+
+The action works out the sites from the repository: a standard's artifact,
+`whatwg/<name>`'s, is its site `<name>.spec.whatwg.org`, and whatwg/whatwg.org's
+artifact has a directory per site, named after its host. Every site is synced
+with deletes: whatever the build no longer produces is removed from the
+bucket, except commit snapshots and review drafts, which are write-once and
+only uploaded if they aren't there yet.
 
 The `production` environment's rules decide whether the deploy job runs at
 all: only from `main`, and only once a required reviewer approves it.
@@ -67,10 +66,14 @@ spec-factory's `factory.py --update-settings` sets it up for the standards;
 whatwg/whatwg.org's is set up by hand. The `if:` skips the job for pull
 requests (whose `github.ref` is `refs/pull/…/merge`), which the environment
 would otherwise reject with a failure.
-`hosts` is only for whatwg/whatwg.org: a word with `*` matches the
-workspace's directory names. A standard always gets its own host.
-`upload.sh` (in whatwg/whatwg.org) only needs the `AWS_*` variables, so the
-same upload works by hand with an R2 API token.
+
+By hand, with an R2 API token, from a checkout of this repository:
+
+```sh
+export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… \
+       AWS_ENDPOINT_URL=https://<account ID>.r2.cloudflarestorage.com
+bash upload.sh --delete path/to/dom.spec.whatwg.org
+```
 
 ## Who gets credentials
 
@@ -98,7 +101,7 @@ rules, if it doesn't exist).
 Every GitHub repository's jobs get tokens from the same issuer, so these checks
 are what keeps everyone else out. `test/worker.test.ts` tries forged and
 hostile tokens against them, and `test/action.test.ts` runs the action against
-the Worker itself. Every issued and refused request is logged (in the Worker's
+the Worker itself, and `upload.sh` against a fake `aws`. Every issued and refused request is logged (in the Worker's
 logs, with the repository and run ID).
 
 What is trusted is each repository's `main`: anything merged there can deploy,
@@ -110,9 +113,9 @@ the few people who should have that power.
 
 The hostnames follow from the repository: a standard's `whatwg/<name>` can only
 write `<name>.spec.whatwg.org/`. `whatwg/whatwg.org` writes `whatwg.org` and
-one-level `*.whatwg.org` hosts, and names the ones it wants in the request (its
-directory names, as R2 can't scope credentials to a wildcard), never
-`*.spec.whatwg.org`.
+one-level `*.whatwg.org` hosts, and the action names the ones it wants in the
+request (the artifact's directory names, as R2 can't scope credentials to a
+wildcard), never `*.spec.whatwg.org`.
 
 Which repositories are standards comes from the organization's `standard`
 custom property, which GitHub puts in the token. Only organization owners can
@@ -125,7 +128,7 @@ disagrees with whatwg/sg's `db.json`.
 
 ```sh
 npm ci
-npm test               # the Worker and the action, without network access
+npm test               # the Worker, the action and upload.sh, without network access
 npm run typecheck      # tsc, for everything
 npm run build:action   # compiles action/ into dist/, which is committed
 npm run build          # bundles the Worker (dry run)
@@ -134,7 +137,7 @@ npm run build          # bundles the Worker (dry run)
 Everything is TypeScript, limited to syntax that can be erased: Node (22.18
 and later) runs the `.ts` files directly, and wrangler bundles the Worker from
 them. The action is the exception: GitHub runs it from the repository as
-checked out, with plain Node and without `node_modules`, so `action/` is
+checked out (after setting up Node 24), without `node_modules`, so `action/` is
 compiled into `dist/` (committed, and CI fails if it's out of date), and may
 only import Node's built-in modules (a test checks this). jose and wrangler
 are only needed for the Worker and the tests.

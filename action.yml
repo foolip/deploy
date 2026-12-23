@@ -1,25 +1,35 @@
-name: whatwg-sites R2 credentials
+name: Deploy to whatwg-sites
 description: >
-  Gets short-lived credentials to upload to the whatwg-sites R2 bucket from the
-  sts Worker, in exchange for the job's OIDC token, and sets AWS_ACCESS_KEY_ID,
-  AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN and AWS_ENDPOINT_URL for the steps
-  after it, as an R2 API token would be set for a deploy run by hand. The job
-  needs `permissions: id-token: write`, and only .github/workflows/build.yml on
-  the main branch of a whatwg standard or of whatwg/whatwg.org gets
-  credentials. See README.md.
+  Uploads the build artifact to the whatwg-sites R2 bucket, with short-lived
+  credentials from the sts Worker in exchange for the job's OIDC token. The
+  credentials never leave the action. The job needs `permissions: id-token:
+  write` and `environment: production`, and only .github/workflows/build.yml
+  on the main branch of a whatwg standard or of whatwg/whatwg.org gets
+  credentials. A standard's artifact is its site (<name>.spec.whatwg.org);
+  whatwg/whatwg.org's has a directory per site, named after its host. What the
+  build no longer produces is deleted, except commit snapshots and review
+  drafts. See README.md.
 inputs:
-  hosts:
-    description: >
-      Only for whatwg/whatwg.org: the hosts to write, separated by spaces. A
-      word with * matches directory names in the workspace, e.g.
-      "whatwg.org *.whatwg.org". A standard always gets its own
-      <name>.spec.whatwg.org.
+  artifact:
+    description: The name of the build artifact.
     required: false
-    default: ''
+    default: site
   url:
-    description: The sts Worker.
+    description: The sts Worker, if not the default.
     required: false
     default: ''
 runs:
-  using: node24
-  main: dist/index.js
+  using: composite
+  steps:
+  - uses: actions/download-artifact@v8
+    with:
+      name: ${{ inputs.artifact }}
+      path: ${{ runner.temp }}/whatwg-deploy/artifact
+  - uses: actions/setup-node@v4
+    with:
+      node-version: 24
+  - shell: bash
+    run: node "$GITHUB_ACTION_PATH/dist/index.js"
+    env:
+      ARTIFACT: ${{ runner.temp }}/whatwg-deploy/artifact
+      STS_URL: ${{ inputs.url }}

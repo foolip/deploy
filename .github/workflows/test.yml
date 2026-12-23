@@ -18,6 +18,7 @@ jobs:
     - uses: actions/setup-node@v4
       with:
         node-version-file: .node-version
+    - run: shellcheck upload.sh
     - run: npm ci
     - run: npm run typecheck
     - name: Check that dist/ matches action/

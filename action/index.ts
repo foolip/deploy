@@ -1,22 +1,32 @@
 // Entry point of the action (see ../action.yml, which runs the compiled
-// ../dist/index.js): gets R2 credentials and sets them as environment
-// variables for the job's later steps.
+// ../dist/index.js after downloading the build artifact).
 
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import { getCredentials } from './credentials.ts';
+import path from 'node:path';
+import { DEFAULT_URL } from './credentials.ts';
+import { deploy } from './deploy.ts';
+
+const UPLOAD = path.join(import.meta.dirname, '..', 'upload.sh');
 
 try {
-  const { variables, prefixes, expiresInSeconds } = await getCredentials({
+  const artifact = process.env.ARTIFACT;
+  if (!artifact) throw new Error('ARTIFACT isn\'t set');
+  await deploy(artifact, {
     env: process.env,
     fetch,
-    // Actions run in the workspace.
-    directories: () => fs.readdirSync('.', { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name),
     mask: value => console.log(`::add-mask::${value}`),
+    url: process.env.STS_URL || DEFAULT_URL,
+    listDirectories: directory =>
+      fs.readdirSync(directory, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name),
+    rename: (from, to) => fs.renameSync(from, to),
+    upload: (args, env) => new Promise((resolve, reject) => {
+      const child = spawn('bash', [UPLOAD, ...args], { stdio: 'inherit', env: { ...process.env, ...env } });
+      child.on('error', reject);
+      child.on('exit', code => code === 0 ? resolve() : reject(new Error(`upload.sh exited with ${code}`)));
+    }),
+    log: message => console.log(message),
   });
-  const githubEnv = process.env.GITHUB_ENV;
-  if (!githubEnv) throw new Error('GITHUB_ENV isn\'t set');
-  fs.appendFileSync(githubEnv, Object.entries(variables).map(([name, value]) => `${name}=${value}\n`).join(''));
-  console.log(`Got R2 credentials for ${prefixes.join(' ')}, valid for ${expiresInSeconds} seconds`);
 } catch (e) {
   console.log(`::error::${e instanceof Error ? e.message : String(e)}`);
   process.exitCode = 1;
