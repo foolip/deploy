@@ -69,7 +69,8 @@ Reviewers may approve deploys of their own changes (an editor merging their
 own pull request approves its deploy too), but administrators can't bypass
 the rules, which is GitHub's default. spec-factory's
 `factory.py --update-settings` sets it up for the standards, with their
-editors as reviewers; whatwg/whatwg.org's is set up by hand, the same way. The `if:` limits the job to pushes to
+editors as reviewers; whatwg/whatwg.org's is set up by hand, with the
+organization's admins as reviewers. The `if:` limits the job to pushes to
 `main` (for whatwg/whatwg.org, also `repository_dispatch`), which is all sts
 accepts, so that pull requests and manual runs skip it instead of failing.
 
@@ -120,8 +121,8 @@ What is trusted is each repository's `main`: anything merged there can deploy,
 so protecting `main` (spec-factory's rulesets for the standards, by hand for
 whatwg.org) is what makes "deployed" mean "reviewed". The same goes for this
 repository's `main`, which decides who gets credentials: workflows use the
-action from it, and only it may deploy the Worker. Keep write access here to
-the few people who should have that power, and protect `main` with a ruleset:
+action from it, and only it may deploy the Worker. Only the organization's
+admins have write access here, and `main` is protected with a ruleset:
 pull requests with a review, no force pushes, and the `Test` check required
 (it fails if the committed `dist/`, which is what GitHub runs, doesn't match
 `action/`).
@@ -189,7 +190,7 @@ One-time, in the `whatwg` Cloudflare account:
    token (Workers R2 Storage: Edit can change and delete every bucket in the
    account, and create unrestricted credentials) without looking for the
    narrowest permission that works.
-2. Set the Worker's secrets and deploy it:
+2. Set the Worker's secrets and deploy it once by hand:
 
    ```sh
    npx wrangler secret put ACCOUNT_ID
@@ -204,13 +205,23 @@ add that as a Custom Domain in `wrangler.jsonc`, change `DEFAULT_URL` in
 `action/credentials.ts` (workflows use the action from `main`, so that's the
 only client change), then turn off `workers_dev`.
 
-Only `main` may build or deploy the Worker: a version built from any other
-branch would run with the real secrets. The simplest way is for a Cloudflare
-account admin to run `npm run deploy` from `main`. If deploys go through
-Workers Builds (Cloudflare's Git integration, which needs no Cloudflare token
-in GitHub), set it to build `main` only, with non-production branch builds
-off, in the dashboard. Settings in this repository, like `preview_urls`,
-don't protect against a branch, which can change them.
+After that, the Worker is deployed with **Workers Builds** (Cloudflare's Git
+integration: Workers & Pages → sts → Settings → Builds), so that every merge
+to `main` deploys it, with no Cloudflare token stored in GitHub. Cloudflare's
+GitHub app reads the repository; install it for this repository and
+whatwg/misc-server only.
+
+- Production branch: `main`. Non-production branch builds: **off**. A version
+  built from any other branch would run with the real secrets, and settings in
+  this repository, like `preview_urls`, don't protect against a branch, which
+  can change them.
+- Root directory: the repository's root.
+- Build command: `npm ci && npm run typecheck && npm test`, so a failing test
+  stops the deploy. Deploy command: `npx wrangler deploy`.
+- The tests run the `.ts` files with Node, which needs 22.18 or later:
+  `.node-version` asks for 24 (or set `NODE_VERSION` in the build's settings).
+- Secrets aren't part of a build: the ones set with `wrangler secret put`
+  stay.
 
 To be verified on the real account, before going live:
 
