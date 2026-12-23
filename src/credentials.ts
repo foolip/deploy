@@ -24,6 +24,10 @@ export const OWNER = 'whatwg';
 export const OWNER_ID = '2226336';
 export const BRANCH = 'refs/heads/main';
 export const WORKFLOW = '.github/workflows/build.yml';
+// The job must use this GitHub environment, whose rules (main only, required
+// reviewers) GitHub enforces before the job runs. The other checks don't rely
+// on how the environment is configured.
+export const ENVIRONMENT = 'production';
 // pull_request_target is deliberately absent: its runs have ref main too, but
 // are triggered by pull requests.
 export const EVENTS: readonly unknown[] = ['push', 'workflow_dispatch', 'repository_dispatch'];
@@ -92,6 +96,9 @@ export function prefixesFor(claims: Claims, hosts: unknown[] | undefined, standa
   }
   if (claims.workflow_ref !== `${claims.repository}/${WORKFLOW}@${BRANCH}`) {
     throw new Refused(`only ${WORKFLOW} deploys, not ${claims.workflow_ref}`);
+  }
+  if (claims.environment !== ENVIRONMENT) {
+    throw new Refused(`only the ${ENVIRONMENT} environment deploys, not ${claims.environment ?? 'none'}`);
   }
   if (claims.runner_environment !== 'github-hosted') {
     throw new Refused('only GitHub-hosted runners deploy');
@@ -184,7 +191,8 @@ export async function handle(request: Request, env: Env, deps: Deps): Promise<Re
     prefixes = prefixesFor(claims, await requestedHosts(request), deps.standards);
   } catch (e) {
     if (!(e instanceof Refused)) throw e;
-    deps.log({ refused: e.message, repository: claims.repository, run_id: claims.run_id, workflow_ref: claims.workflow_ref });
+    deps.log({ refused: e.message, repository: claims.repository, run_id: claims.run_id, workflow_ref: claims.workflow_ref,
+               environment: claims.environment });
     return json(403, { error: e.message });
   }
 
@@ -217,6 +225,7 @@ export async function handle(request: Request, env: Env, deps: Deps): Promise<Re
   deps.log({
     issued: prefixes, repository: claims.repository, run_id: claims.run_id,
     run_attempt: claims.run_attempt, sha: claims.sha, event: claims.event_name, actor: claims.actor,
+    environment: claims.environment,
   });
   return json(200, {
     endpoint: `https://${ACCOUNT_ID}.r2.cloudflarestorage.com`,

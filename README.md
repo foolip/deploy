@@ -43,6 +43,7 @@ jobs:
     name: Deploy
     needs: build
     if: github.ref == 'refs/heads/main'
+    environment: production
     runs-on: ubuntu-24.04
     permissions:
       id-token: write
@@ -60,7 +61,12 @@ jobs:
         bash upload.sh <host>
 ```
 
-`github.ref` is `refs/pull/…/merge` for pull requests, so they don't deploy.
+The `production` environment's rules decide whether the deploy job runs at
+all: only from `main`, and only once a required reviewer approves it.
+spec-factory's `factory.py --update-settings` sets it up for the standards;
+whatwg/whatwg.org's is set up by hand. The `if:` skips the job for pull
+requests (whose `github.ref` is `refs/pull/…/merge`), which the environment
+would otherwise reject with a failure.
 `hosts` is only for whatwg/whatwg.org: a word with `*` matches the
 workspace's directory names. A standard always gets its own host.
 `upload.sh` (in whatwg/whatwg.org) only needs the `AWS_*` variables, so the
@@ -81,7 +87,13 @@ The Worker gives credentials only when all of these hold, by exact comparison
   `workflow_dispatch` or `repository_dispatch` (not `pull_request_target`,
   whose runs also have the ref `main`);
 - the workflow is `.github/workflows/build.yml` from that repository's `main`;
+- the job uses the `production` environment;
 - the runner is GitHub-hosted.
+
+The environment is enforced by GitHub, as the repository configured it; the
+other checks are sts's own, so they still hold if the environment is changed
+or missing its rules (GitHub creates an environment a workflow names, without
+rules, if it doesn't exist).
 
 Every GitHub repository's jobs get tokens from the same issuer, so these checks
 are what keeps everyone else out. `test/worker.test.ts` tries forged and

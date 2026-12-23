@@ -145,7 +145,7 @@ describe('with the Worker', () => {
       const value = await new SignJWT({
         repository, repository_owner: 'whatwg', repository_owner_id: '2226336', ref: 'refs/heads/main',
         ref_type: 'branch', event_name: 'push', workflow_ref: `${repository}/.github/workflows/build.yml@refs/heads/main`,
-        runner_environment: 'github-hosted', run_id: '1', ...overrides,
+        environment: 'production', runner_environment: 'github-hosted', run_id: '1', ...overrides,
       }).setProtectedHeader({ alg: 'RS256', kid: 'k1' }).setIssuer(ISSUER)
         .setAudience(new URL(request.url).searchParams.get('audience') ?? '').setIssuedAt(now).setExpirationTime(now + 300)
         .sign(key.privateKey);
@@ -186,6 +186,13 @@ describe('with the Worker', () => {
     const expected = ['whatwg.org/', 'forums.whatwg.org/', 'n.whatwg.org/', 'resources.whatwg.org/'];
     assert.deepEqual(result.prefixes, expected);
     assert.deepEqual(issued, [expected]);
+  });
+
+  test('a job without the production environment fails with the Worker\'s reason', async () => {
+    const { issued, sts } = worker();
+    await assert.rejects(run({ token: githubToken('whatwg/dom', { environment: undefined }), sts }),
+                         /HTTP 403.*only the production environment deploys, not none/);
+    assert.deepEqual(issued, []);
   });
 
   test('another branch fails with the Worker\'s reason', async () => {

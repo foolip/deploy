@@ -34,6 +34,7 @@ function claims(overrides: Record<string, unknown> = {}): Claims {
     ref_type: 'branch',
     event_name: 'push',
     workflow_ref: `${repository}/.github/workflows/build.yml@refs/heads/main`,
+    environment: 'production',
     runner_environment: 'github-hosted',
     run_id: '1',
     run_attempt: '1',
@@ -173,6 +174,9 @@ describe('refuses', () => {
     'a workflow from another branch': { workflow_ref: 'whatwg/fullscreen/.github/workflows/build.yml@refs/heads/evil' },
     'a reusable workflow from another repository': { workflow_ref: 'evil/x/.github/workflows/build.yml@refs/heads/main' },
     'a self-hosted runner': { runner_environment: 'self-hosted' },
+    'a job without an environment': { environment: undefined },
+    'another environment': { environment: 'staging' },
+    'an environment named like production': { environment: 'Production' },
   };
   for (const [name, overrides] of Object.entries(refused)) {
     test(name, async () => {
