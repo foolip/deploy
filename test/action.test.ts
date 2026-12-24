@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { execFile as execFileCallback } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { SignJWT, generateKeyPair, exportJWK, createLocalJWKSet } from 'jose';
 import type { CryptoKey, JWTVerifyGetKey } from 'jose';
@@ -253,103 +254,207 @@ describe('deploy, with the Worker', () => {
   }
 });
 
-// A fake `aws` that logs its arguments and the credentials it got. Listing
-// keys answers as if R2 had the keys in `existing` (tab-separated, like the
-// real one), or "None".
-function fakeAws(dir: string, existing: string[] = [], { failListing = false } = {}): { bin: string; log: string } {
+// A fake R2 behind a fake `aws`. `objects` maps keys to their ETags (an MD5,
+// or a multipart ETag). It logs each command and the names of the variables it
+// got, answers listings in the format of the real one (or "None"), and
+// records what each upload sent (key → MD5 of the content) and what each
+// delete deleted.
+interface FakeAws { bin: string; log: string; calls(): string[]; uploaded(): Record<string, string>; deleted(): string[] }
+function fakeAws(dir: string, objects: Record<string, string> = {},
+                 { failListing = false, failDelete = false } = {}): FakeAws {
   const bin = path.join(dir, 'bin');
   const log = path.join(dir, 'aws.log');
+  const uploads = path.join(dir, 'uploads');
+  const deletes = path.join(dir, 'deletes');
   fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(dir, 'existing'), existing.join('\n') + '\n');
+  fs.writeFileSync(path.join(dir, 'objects'),
+                   Object.entries(objects).map(([key, etag]) => `${key}\t"${etag}"\n`).join(''));
   fs.writeFileSync(path.join(bin, 'aws'), `#!/bin/bash
+set -o errexit
 echo "$AWS_ACCESS_KEY_ID $*" >> "${log}"
 env | cut -d= -f1 | sort > "${path.join(dir, 'aws.env')}"
-if [[ "$1 $2" == "s3api list-objects-v2" ]]; then
+cp "$AWS_CONFIG_FILE" "${path.join(dir, 'aws.config')}"
+case "$1 $2" in
+"s3api list-objects-v2")
   ${failListing ? 'echo "An error occurred (AccessDenied)" >&2; exit 255' : ''}
-  KEYS=$(grep -F -- "$6" "${path.join(dir, 'existing')}" | paste -sd '\t')
-  echo "\${KEYS:-None}"
-fi
+  LINES=$(grep -F -- "$6" "${path.join(dir, 'objects')}" || true)
+  echo "\${LINES:-None}"
+  ;;
+"s3 cp")
+  SOURCE=\${*: -2:1}
+  DEST=\${*: -1}
+  DEST=\${DEST#s3://whatwg-sites/}
+  (cd "$SOURCE" && find . -type f | sort | while read -r FILE; do
+    printf '%s\\t%s\\t%s\\n' "$DEST\${FILE#./}" "$(md5sum < "$FILE" | cut -c1-32)" "$( [[ -L "$FILE" ]] && echo link || echo file )"
+  done) >> "${uploads}"
+  ;;
+"s3api delete-objects")
+  jq -r '.Objects[].Key' "\${6#file://}" >> "${deletes}"
+  ${failDelete ? `echo '{"Errors": [{"Key": "x", "Code": "AccessDenied"}]}'` : "echo '{}'"}
+  ;;
+esac
 `, { mode: 0o755 });
-  return { bin, log };
+  const read = (file: string) => fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean) : [];
+  return {
+    bin, log,
+    calls: () => read(log),
+    uploaded: () => Object.fromEntries(read(uploads).map(line => {
+      const [key = '', md5 = '', kind = ''] = line.split('\t');
+      assert.equal(kind, 'file', `${key} was uploaded as a regular file`);
+      return [key, md5];
+    })),
+    deleted: () => read(deletes).sort(),
+  };
+}
+
+const md5 = (content: string) => createHash('md5').update(content).digest('hex');
+
+// Writes files (path → content) into a directory.
+function writeFiles(directory: string, files: Record<string, string>) {
+  for (const [file, content] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(directory, file)), { recursive: true });
+    fs.writeFileSync(path.join(directory, file), content);
+  }
 }
 
 const AWS_ENV = { AWS_ACCESS_KEY_ID: 'AK', AWS_SECRET_ACCESS_KEY: 'SK', AWS_ENDPOINT_URL: 'https://r2' };
 
-function uploadSh(args: string[], env: Record<string, string> = {}) {
-  return execFile('bash', [path.join(ROOT, 'upload.sh'), ...args], { env: { PATH: process.env.PATH, ...env } });
+function uploadSh(args: string[], aws: FakeAws | undefined, env: Record<string, string> = AWS_ENV) {
+  const PATH = aws ? `${aws.bin}:${process.env.PATH}` : process.env.PATH;
+  return execFile('bash', [path.join(ROOT, 'upload.sh'), ...args], { env: { PATH, ...env } });
 }
 
 describe('upload.sh', () => {
-  test('syncs each site, and of commit snapshots and review drafts only uploads what isn\'t in R2', async () => {
+  test('uploads only new and changed files, and deletes what is gone, except commit snapshots and review drafts', async () => {
     const dir = tempDir();
     const site = path.join(dir, 'dom.spec.whatwg.org');
-    for (const file of ['index.html', 'commit-snapshots/new/index.html', 'commit-snapshots/half/index.html',
-                        'commit-snapshots/half/image.png', 'commit-snapshots/done/index.html', 'review-drafts/2026-01.html',
-                        'review-drafts/2025-07.html']) {
-      fs.mkdirSync(path.dirname(path.join(site, file)), { recursive: true });
-      fs.writeFileSync(path.join(site, file), '');
-    }
-    const { bin, log } = fakeAws(dir, ['dom.spec.whatwg.org/commit-snapshots/half/index.html',
-                                       'dom.spec.whatwg.org/commit-snapshots/done/index.html',
-                                       'dom.spec.whatwg.org/review-drafts/2025-07.html']);
-    const { stdout } = await uploadSh(['--delete', `${site}/`], { PATH: `${bin}:${process.env.PATH}`, ...AWS_ENV });
-    const dest = 's3://whatwg-sites/dom.spec.whatwg.org';
-    const calls = fs.readFileSync(log, 'utf8').trim().split('\n');
-    assert.equal(calls[0], `AK s3 sync --follow-symlinks --delete ${site}/ ${dest}/ ` +
-                           '--exclude commit-snapshots/* --exclude review-drafts/*');
-    assert.deepEqual(calls.filter(c => c.includes(' cp ')).sort(), [
-      `AK s3 cp ${site}/commit-snapshots/half/image.png ${dest}/commit-snapshots/half/image.png`,
-      `AK s3 cp ${site}/commit-snapshots/new/index.html ${dest}/commit-snapshots/new/index.html`,
-      `AK s3 cp ${site}/review-drafts/2026-01.html ${dest}/review-drafts/2026-01.html`,
-    ]);
-    assert.match(stdout, /commit-snapshots\/done: uploaded 0 files, 1 already in R2/);
+    writeFiles(site, {
+      'index.html': 'same',
+      'changed.html': 'new content',
+      'new.html': 'new',
+      'sub dir/file name.css': 'spaces',
+      'multipart.pdf': 'big',
+      'commit-snapshots/new/index.html': 'new snapshot',
+      'commit-snapshots/half/index.html': 'half',
+      'commit-snapshots/half/image.png': 'png',
+      'commit-snapshots/done/index.html': 'rebuilt, so not quite the same',
+      'review-drafts/2026-01.html': 'new draft',
+      'review-drafts/2025-07.html': 'old draft',
+    });
+    const aws = fakeAws(dir, {
+      'dom.spec.whatwg.org/index.html': md5('same'),
+      'dom.spec.whatwg.org/changed.html': md5('old content'),
+      'dom.spec.whatwg.org/gone.html': md5('gone'),
+      'dom.spec.whatwg.org/multipart.pdf': `${md5('big')}-2`,
+      'dom.spec.whatwg.org/commit-snapshots/half/index.html': md5('half'),
+      'dom.spec.whatwg.org/commit-snapshots/done/index.html': md5('done'),
+      'dom.spec.whatwg.org/commit-snapshots/old/index.html': md5('old snapshot'),
+      'dom.spec.whatwg.org/review-drafts/2025-07.html': md5('old draft, before an edit'),
+      'dom.spec.whatwg.org/review-drafts/2024-01.html': md5('older draft'),
+    });
+    const { stdout } = await uploadSh(['--delete', `${site}/`], aws);
+    assert.deepEqual(aws.calls().map(call => call.split(' ').slice(0, 3).join(' ')),
+                     ['AK s3api list-objects-v2', 'AK s3 cp', 'AK s3api delete-objects']);
+    assert.deepEqual(aws.uploaded(), {
+      'dom.spec.whatwg.org/changed.html': md5('new content'),
+      'dom.spec.whatwg.org/commit-snapshots/half/image.png': md5('png'),
+      'dom.spec.whatwg.org/commit-snapshots/new/index.html': md5('new snapshot'),
+      'dom.spec.whatwg.org/multipart.pdf': md5('big'),
+      'dom.spec.whatwg.org/new.html': md5('new'),
+      'dom.spec.whatwg.org/review-drafts/2026-01.html': md5('new draft'),
+      'dom.spec.whatwg.org/sub dir/file name.css': md5('spaces'),
+    });
+    assert.deepEqual(aws.deleted(), ['dom.spec.whatwg.org/gone.html']);
+    assert.match(stdout, /dom\.spec\.whatwg\.org: 7 uploaded, 1 deleted, 4 unchanged or already in R2\n/);
+    // Uploaded in one part, so that the ETag is the MD5 next time too.
+    assert.match(fs.readFileSync(path.join(dir, 'aws.config'), 'utf8'), /multipart_threshold = 4GB/);
     fs.rmSync(dir, { recursive: true });
   });
 
-  test('a review draft named like the start of another isn\'t mistaken for it', async () => {
+  test('uploads nothing when nothing changed, and without --delete deletes nothing', async () => {
     const dir = tempDir();
-    const site = path.join(dir, 'dom.spec.whatwg.org');
-    fs.mkdirSync(path.join(site, 'review-drafts'), { recursive: true });
-    fs.writeFileSync(path.join(site, 'index.html'), '');
-    fs.writeFileSync(path.join(site, 'review-drafts', '2026-01'), '');
-    const { bin, log } = fakeAws(dir, ['dom.spec.whatwg.org/review-drafts/2026-01.html']);
-    await uploadSh([site], { PATH: `${bin}:${process.env.PATH}`, ...AWS_ENV });
-    assert.ok(fs.readFileSync(log, 'utf8').includes(' cp '));
+    const site = path.join(dir, 'n.whatwg.org');
+    writeFiles(site, { 'index.html': 'same' });
+    const aws = fakeAws(dir, { 'n.whatwg.org/index.html': md5('same'), 'n.whatwg.org/gone.html': md5('gone') });
+    const { stdout } = await uploadSh([site], aws);
+    assert.deepEqual(aws.calls().map(call => call.split(' ').slice(0, 3).join(' ')), ['AK s3api list-objects-v2']);
+    assert.match(stdout, /0 uploaded, 0 deleted, 1 unchanged/);
     fs.rmSync(dir, { recursive: true });
   });
 
-  test('uploads a symlink to a file in its own directory, also in a snapshot', async () => {
+  test('with --dry-run, only lists R2 and says what it would do', async () => {
+    const dir = tempDir();
+    const site = path.join(dir, 'n.whatwg.org');
+    writeFiles(site, { 'index.html': 'new' });
+    const aws = fakeAws(dir, { 'n.whatwg.org/index.html': md5('old'), 'n.whatwg.org/gone.html': md5('gone') });
+    const { stdout } = await uploadSh(['--delete', '--dry-run', site], aws);
+    assert.deepEqual(aws.calls().map(call => call.split(' ').slice(0, 3).join(' ')), ['AK s3api list-objects-v2']);
+    assert.match(stdout, /^would upload: n\.whatwg\.org\/index\.html\nwould delete: n\.whatwg\.org\/gone\.html\n/m);
+    assert.match(stdout, /1 uploaded, 1 deleted, 0 unchanged or already in R2 \(dry run\)/);
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  test('lists only the site, not others whose names start the same', async () => {
+    const dir = tempDir();
+    const site = path.join(dir, 'n.whatwg.org');
+    writeFiles(site, { 'index.html': 'same' });
+    const aws = fakeAws(dir, { 'n.whatwg.org/index.html': md5('same') });
+    await uploadSh(['--delete', site], aws);
+    assert.match(aws.calls()[0] ?? '', / --prefix n\.whatwg\.org\/ /);
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  test('deletes in batches of 1000', async () => {
+    const dir = tempDir();
+    const site = path.join(dir, 'n.whatwg.org');
+    writeFiles(site, { 'index.html': 'same' });
+    const objects: Record<string, string> = {};
+    for (let i = 0; i < 2500; i++) objects[`n.whatwg.org/old/${i}.html`] = md5('old');
+    const aws = fakeAws(dir, objects);
+    await uploadSh(['--delete', site], aws);
+    assert.equal(aws.calls().filter(call => call.includes(' delete-objects ')).length, 3);
+    assert.equal(aws.deleted().length, 2500);
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  test('uploads a symlink to a file in its own directory as a copy, also in a snapshot', async () => {
     const dir = tempDir();
     const site = path.join(dir, 'lists.whatwg.org');
-    fs.mkdirSync(path.join(site, 'commit-snapshots', 'abc'), { recursive: true });
-    fs.writeFileSync(path.join(site, '043915.html'), '');
+    writeFiles(site, { '043915.html': 'message', 'commit-snapshots/abc/a.html': 'a' });
     fs.symlinkSync('043915.html', path.join(site, '001642.html'));
-    fs.writeFileSync(path.join(site, 'commit-snapshots', 'abc', 'a.html'), '');
     fs.symlinkSync('a.html', path.join(site, 'commit-snapshots', 'abc', 'b.html'));
-    const { bin, log } = fakeAws(dir);
-    await uploadSh(['--delete', site], { PATH: `${bin}:${process.env.PATH}`, ...AWS_ENV });
-    const calls = fs.readFileSync(log, 'utf8').trim().split('\n');
-    assert.match(calls[0] ?? '', / s3 sync --follow-symlinks --delete /);
-    assert.deepEqual(calls.filter(c => c.includes(' cp ')).map(c => c.split(' ').at(-1)).sort(), [
-      's3://whatwg-sites/lists.whatwg.org/commit-snapshots/abc/a.html',
-      's3://whatwg-sites/lists.whatwg.org/commit-snapshots/abc/b.html',
-    ]);
+    const aws = fakeAws(dir, { 'lists.whatwg.org/043915.html': md5('message') });
+    await uploadSh(['--delete', site], aws);
+    assert.deepEqual(aws.uploaded(), {
+      'lists.whatwg.org/001642.html': md5('message'),
+      'lists.whatwg.org/commit-snapshots/abc/a.html': md5('a'),
+      'lists.whatwg.org/commit-snapshots/abc/b.html': md5('a'),
+    });
     fs.rmSync(dir, { recursive: true });
   });
 
-  test('fails, without uploading the snapshot, when R2 can\'t be listed', async () => {
+  test('fails, without uploading or deleting anything, when R2 can\'t be listed', async () => {
     const dir = tempDir();
     const site = path.join(dir, 'dom.spec.whatwg.org');
-    fs.mkdirSync(path.join(site, 'commit-snapshots', 'abc'), { recursive: true });
-    fs.writeFileSync(path.join(site, 'commit-snapshots', 'abc', 'index.html'), '');
-    const { bin, log } = fakeAws(dir, [], { failListing: true });
-    await assert.rejects(uploadSh([site], { PATH: `${bin}:${process.env.PATH}`, ...AWS_ENV }), /couldn't list/);
-    assert.ok(!fs.readFileSync(log, 'utf8').includes(' cp '));
+    writeFiles(site, { 'commit-snapshots/abc/index.html': '' });
+    const aws = fakeAws(dir, {}, { failListing: true });
+    await assert.rejects(uploadSh(['--delete', site], aws), /couldn't list/);
+    assert.deepEqual(aws.calls().map(call => call.split(' ')[2]), ['list-objects-v2']);
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  test('fails when R2 doesn\'t delete everything', async () => {
+    const dir = tempDir();
+    const site = path.join(dir, 'n.whatwg.org');
+    writeFiles(site, { 'index.html': '' });
+    const aws = fakeAws(dir, { 'n.whatwg.org/gone.html': md5('gone') }, { failDelete: true });
+    await assert.rejects(uploadSh(['--delete', site], aws), /couldn't delete from s3:\/\/whatwg-sites\/n\.whatwg\.org\/: .*AccessDenied/);
     fs.rmSync(dir, { recursive: true });
   });
 
   const refused: Record<string, [(dir: string) => string[], RegExp]> = {
     'no directories': [() => ['--delete'], /Usage/],
+    'an unknown option': [dir => ['--force', dir], /Usage/],
     'the root directory (which would be an empty host)': [() => ['--delete', '/'], /isn't named after a whatwg.org host/],
     'a directory not named after a whatwg.org host': [dir => [dir], /isn't named after a whatwg.org host/],
     'a directory that doesn\'t exist': [dir => [path.join(dir, 'nope.whatwg.org')], /isn't a directory/],
@@ -362,13 +467,16 @@ describe('upload.sh', () => {
       'to nothing': 'nope',
     }).map(([name, target]) => [`a site with a symlink ${name}`, [(dir: string) => {
       const site = path.join(dir, 'n.whatwg.org');
-      fs.mkdirSync(path.join(site, 'sub'), { recursive: true });
-      fs.writeFileSync(path.join(site, 'index.html'), '');
-      fs.writeFileSync(path.join(site, 'sub', 'index.html'), '');
+      writeFiles(site, { 'index.html': '', 'sub/index.html': '' });
       fs.symlinkSync('index.html', path.join(site, 'ok'));
       fs.symlinkSync(target, path.join(site, 'x'));
       return [site];
     }, /x isn't a symlink to a file in the same directory/] as [(dir: string) => string[], RegExp]])),
+    ...Object.fromEntries(Object.entries({ newline: 'a\nb', tab: 'a\tb', backslash: 'a\\b' }).map(([name, file]) =>
+      [`a file with a ${name} in its name`, [(dir: string) => {
+        writeFiles(path.join(dir, 'n.whatwg.org'), { [file]: '' });
+        return [path.join(dir, 'n.whatwg.org')];
+      }, /has a newline, tab or backslash in its name/] as [(dir: string) => string[], RegExp]])),
     'an empty site with --delete': [dir => {
       fs.mkdirSync(path.join(dir, 'n.whatwg.org', 'empty'), { recursive: true });
       return ['--delete', path.join(dir, 'n.whatwg.org')];
@@ -377,15 +485,15 @@ describe('upload.sh', () => {
   for (const [name, [args, message]] of Object.entries(refused)) {
     test(`refuses ${name}, before uploading anything`, async () => {
       const dir = tempDir();
-      const { bin, log } = fakeAws(dir);
-      await assert.rejects(uploadSh(args(dir), { PATH: `${bin}:${process.env.PATH}`, ...AWS_ENV }), message);
-      assert.ok(!fs.existsSync(log), 'aws wasn\'t run');
+      const aws = fakeAws(dir);
+      await assert.rejects(uploadSh(args(dir), aws), message);
+      assert.deepEqual(aws.calls(), [], 'aws wasn\'t run');
       fs.rmSync(dir, { recursive: true });
     });
   }
 
   test('refuses to run without credentials', async () => {
-    await assert.rejects(uploadSh(['n.whatwg.org']), /AWS_ACCESS_KEY_ID isn't set/);
+    await assert.rejects(uploadSh(['n.whatwg.org'], undefined, {}), /AWS_ACCESS_KEY_ID isn't set/);
   });
 });
 
@@ -421,10 +529,10 @@ describe('action.yml', () => {
       const artifact = path.join(dir, 'artifact');
       fs.mkdirSync(artifact);
       fs.writeFileSync(path.join(artifact, 'index.html'), '');
-      const { bin, log } = fakeAws(dir);
+      const aws = fakeAws(dir);
       const { stdout } = await execFile(process.execPath, [path.join(ROOT, 'action/index.ts')], {
         env: {
-          PATH: `${bin}:${process.env.PATH}`,
+          PATH: `${aws.bin}:${process.env.PATH}`,
           GITHUB_REPOSITORY: 'whatwg/dom',
           ARTIFACT: artifact,
           ACTIONS_ID_TOKEN_REQUEST_URL: `http://127.0.0.1:${port}/token?api-version=2.0`,
@@ -434,10 +542,7 @@ describe('action.yml', () => {
       });
       assert.match(stdout, /::add-mask::oidc-token\n::add-mask::SK\n::add-mask::ST\n/);
       assert.deepEqual(requests, [`GET /token?api-version=2.0&audience=${encodeURIComponent(AUDIENCE)}`, 'POST /sts']);
-      const site = path.join(dir, 'dom.spec.whatwg.org');
-      assert.equal(fs.readFileSync(log, 'utf8').split('\n')[0],
-                   `AK s3 sync --follow-symlinks --delete ${site}/ s3://whatwg-sites/dom.spec.whatwg.org/ ` +
-                   '--exclude commit-snapshots/* --exclude review-drafts/*');
+      assert.deepEqual(aws.uploaded(), { 'dom.spec.whatwg.org/index.html': md5('') });
       // upload.sh and aws get the credentials, but not the OIDC request token.
       const env = fs.readFileSync(path.join(dir, 'aws.env'), 'utf8').split('\n');
       assert.ok(env.includes('AWS_SESSION_TOKEN'));

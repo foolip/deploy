@@ -79,14 +79,17 @@ build's tools either:
 Which sites a repository deploys comes from its `site` custom property (see
 below), and the action follows what sts grants: a standard's artifact is its
 one site, and whatwg/whatwg.org's has a directory per site, named after its
-host, each of which must be covered. Every site is synced with deletes:
-whatever the build no longer produces is removed from the bucket, except
-commit snapshots and review drafts. A symlink is uploaded as a copy of what
-it points to, and is only allowed to a regular file in its own directory (the
-lists.whatwg.org archive has those). Those are write-once (R2 lock rules), so
-of each, only the files that aren't in R2 yet are uploaded: re-running a
-deploy uploads nothing again, a deploy that failed half-way is completed, and
-a later change to a published review draft is not uploaded.
+host, each of which must be covered. Only new and changed files are
+uploaded: R2's ETag of an object uploaded in one part (which `upload.sh`
+makes sure of, up to 4 GB) is its MD5, so `upload.sh` lists the site and
+compares. Every site is deployed with deletes: whatever the build no longer
+produces is removed from the bucket, except commit snapshots and review
+drafts. Those are write-once (R2 lock rules), so of each, only the files that
+aren't in R2 yet are uploaded: re-running a deploy uploads nothing again, a
+deploy that failed half-way is completed, and a later change to a published
+review draft is not uploaded. A symlink is uploaded as a copy of what it
+points to, and is only allowed to a regular file in its own directory (the
+lists.whatwg.org archive has those).
 
 The `production` environment's rules decide whether the deploy job runs at
 all: only from `main`, and only once a required reviewer approves it.
@@ -99,11 +102,13 @@ organization's admins as reviewers. The `if:` limits the job to pushes to
 `main` (for whatwg/whatwg.org, also `repository_dispatch`), which is all sts
 accepts, so that pull requests and manual runs skip it instead of failing.
 
-By hand, with an R2 API token, from a checkout of this repository:
+By hand, with an R2 API token, from a checkout of this repository (it needs
+the AWS CLI and jq):
 
 ```sh
 export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… \
        AWS_ENDPOINT_URL=https://<account ID>.r2.cloudflarestorage.com
+bash upload.sh --delete --dry-run path/to/dom.spec.whatwg.org   # what it would upload and delete
 bash upload.sh --delete path/to/dom.spec.whatwg.org
 ```
 
@@ -248,8 +253,10 @@ whatwg/misc-server only.
 To be verified on the real account, before going live:
 
 - that the parent R2 token's value works as `API_TOKEN`;
-- that `aws s3 sync` and `aws s3 ls` work with prefix-scoped credentials
-  (they list the bucket with a prefix);
+- that `upload.sh`'s `list-objects-v2`, `cp` and `delete-objects` work with
+  prefix-scoped credentials (it lists the bucket with the site's prefix);
+- that R2's ETag of an object the AWS CLI uploaded in one part is its MD5, so
+  that a second deploy of the same build uploads nothing;
 - that credentials scoped to `dom.spec.whatwg.org/` can't touch anything
   outside it with any S3 operation, in either direction: `PutObject`,
   `DeleteObject`, `DeleteObjects`, multipart uploads, and `CopyObject` (whose
