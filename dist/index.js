@@ -16,6 +16,7 @@ function escape(text) {
     return text.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
 }
 try {
+    console.log(`Running on Node ${process.versions.node}`);
     const [major = 0, minor = 0] = process.versions.node.split('.').map(Number);
     if (major < 20 || (major === 20 && minor < 11))
         throw new Error(`Node ${process.versions.node} is too old, 20.11 is needed`);
