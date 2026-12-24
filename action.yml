@@ -1,19 +1,26 @@
 name: Deploy to whatwg-sites
 description: >
-  Uploads the build artifact to the whatwg-sites R2 bucket, with short-lived
-  credentials from the sts Worker in exchange for the job's OIDC token. The
-  credentials never leave the action. The job needs `permissions: id-token:
-  write` and `environment: production`, and only .github/workflows/build.yml
-  on the main branch of a whatwg repository with a "site" custom property gets
-  credentials, for that site. A standard's artifact is its site;
-  whatwg/whatwg.org's has a directory per site, named after its host. What the
-  build no longer produces is deleted, except commit snapshots and review
-  drafts, which are only added to. See README.md.
+  Uploads the build artifact (or a directory) to the whatwg-sites R2 bucket,
+  with short-lived credentials from the sts Worker in exchange for the job's
+  OIDC token. The credentials never leave the action. The job needs
+  `permissions: id-token: write` and `environment: production`, and only
+  .github/workflows/build.yml on the main branch of a whatwg repository with a
+  "site" custom property gets credentials, for that site. A standard's
+  artifact is its site; whatwg/whatwg.org's has a directory per site, named
+  after its host. What the build no longer produces is deleted, except commit
+  snapshots and review drafts, which are only added to. See README.md.
 inputs:
   artifact:
     description: The name of the build artifact.
     required: false
     default: site
+  path:
+    description: >
+      A directory to deploy instead of an artifact, laid out like one, for
+      sites that are mostly files in the repository (whatwg/whatwg.org): the
+      job checks them out and adds the build's artifact to them.
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -21,10 +28,11 @@ runs:
   # own Node (22.18 or later, which strips TypeScript's types by itself) runs
   # action/ as it is, so nothing is installed or compiled here.
   - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+    if: inputs.path == ''
     with:
       name: ${{ inputs.artifact }}
       path: ${{ runner.temp }}/whatwg-deploy/artifact
   - shell: bash
     run: node "$GITHUB_ACTION_PATH/action/index.ts"
     env:
-      ARTIFACT: ${{ runner.temp }}/whatwg-deploy/artifact
+      ARTIFACT: ${{ inputs.path || format('{0}/whatwg-deploy/artifact', runner.temp) }}

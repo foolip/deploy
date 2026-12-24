@@ -393,7 +393,8 @@ describe('action.yml', () => {
   test('downloads the artifact and runs action/index.ts, which only imports Node built-ins and its own files', () => {
     const yml = fs.readFileSync(path.join(ROOT, 'action.yml'), 'utf8');
     assert.match(yml, /^ {2}using: composite$/m);
-    assert.match(yml, /uses: actions\/download-artifact@/);
+    assert.match(yml, /uses: actions\/download-artifact@[0-9a-f]{40} #.*\n {4}if: inputs\.path == ''\n/);
+    assert.match(yml, /ARTIFACT: \$\{\{ inputs\.path \|\| format\('\{0\}\/whatwg-deploy\/artifact', runner\.temp\) \}\}/);
     assert.match(yml, /run: node "\$GITHUB_ACTION_PATH\/action\/index\.ts"/);
     for (const dir of ['action']) {
       for (const file of fs.readdirSync(path.join(ROOT, dir))) {

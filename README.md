@@ -38,7 +38,7 @@ jobs:
       if: github.event_name == 'push' && github.ref == 'refs/heads/main'
       with:
         name: site
-        path: dom.spec.whatwg.org   # whatwg/whatwg.org: whatwg.org and *.whatwg.org
+        path: dom.spec.whatwg.org
         include-hidden-files: true
         retention-days: 1
   deploy:
@@ -53,12 +53,37 @@ jobs:
     - uses: whatwg/deploy@main
 ```
 
+whatwg/whatwg.org's sites are almost all files in the repository (1.4 GB,
+mostly the lists.whatwg.org and forums.whatwg.org archives), so its artifact
+holds only what the build generates, and its deploy job checks out the
+repository, adds the artifact to it, and deploys that with the `path` input.
+A checkout runs nothing from the repository, so this doesn't run any of the
+build's tools either:
+
+```yaml
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        path: repository
+        persist-credentials: false
+    - run: mkdir site && mv repository/whatwg.org repository/*.whatwg.org site/
+    - uses: actions/download-artifact@v8
+      with:
+        name: generated
+        path: site
+    - uses: whatwg/deploy@main
+      with:
+        path: site
+```
+
 Which sites a repository deploys comes from its `site` custom property (see
 below), and the action follows what sts grants: a standard's artifact is its
 one site, and whatwg/whatwg.org's has a directory per site, named after its
 host, each of which must be covered. Every site is synced with deletes:
 whatever the build no longer produces is removed from the bucket, except
-commit snapshots and review drafts. Those are write-once (R2 lock rules), so
+commit snapshots and review drafts. A symlink is uploaded as a copy of what
+it points to, and is only allowed to a regular file in its own directory (the
+lists.whatwg.org archive has those). Those are write-once (R2 lock rules), so
 of each, only the files that aren't in R2 yet are uploaded: re-running a
 deploy uploads nothing again, a deploy that failed half-way is completed, and
 a later change to a published review draft is not uploaded.
