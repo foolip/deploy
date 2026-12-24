@@ -295,12 +295,12 @@ describe('upload.sh', () => {
     const { stdout } = await uploadSh(['--delete', `${site}/`], { PATH: `${bin}:${process.env.PATH}`, ...AWS_ENV });
     const dest = 's3://whatwg-sites/dom.spec.whatwg.org';
     const calls = fs.readFileSync(log, 'utf8').trim().split('\n');
-    assert.equal(calls[0], `AK s3 sync --no-follow-symlinks --delete ${site}/ ${dest}/ ` +
+    assert.equal(calls[0], `AK s3 sync --follow-symlinks --delete ${site}/ ${dest}/ ` +
                            '--exclude commit-snapshots/* --exclude review-drafts/*');
     assert.deepEqual(calls.filter(c => c.includes(' cp ')).sort(), [
-      `AK s3 cp --no-follow-symlinks ${site}/commit-snapshots/half/image.png ${dest}/commit-snapshots/half/image.png`,
-      `AK s3 cp --no-follow-symlinks ${site}/commit-snapshots/new/index.html ${dest}/commit-snapshots/new/index.html`,
-      `AK s3 cp --no-follow-symlinks ${site}/review-drafts/2026-01.html ${dest}/review-drafts/2026-01.html`,
+      `AK s3 cp ${site}/commit-snapshots/half/image.png ${dest}/commit-snapshots/half/image.png`,
+      `AK s3 cp ${site}/commit-snapshots/new/index.html ${dest}/commit-snapshots/new/index.html`,
+      `AK s3 cp ${site}/review-drafts/2026-01.html ${dest}/review-drafts/2026-01.html`,
     ]);
     assert.match(stdout, /commit-snapshots\/done: uploaded 0 files, 1 already in R2/);
     fs.rmSync(dir, { recursive: true });
@@ -314,7 +314,26 @@ describe('upload.sh', () => {
     fs.writeFileSync(path.join(site, 'review-drafts', '2026-01'), '');
     const { bin, log } = fakeAws(dir, ['dom.spec.whatwg.org/review-drafts/2026-01.html']);
     await uploadSh([site], { PATH: `${bin}:${process.env.PATH}`, ...AWS_ENV });
-    assert.ok(fs.readFileSync(log, 'utf8').includes(' cp --no-follow-symlinks '));
+    assert.ok(fs.readFileSync(log, 'utf8').includes(' cp '));
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  test('uploads a symlink to a file in its own directory, also in a snapshot', async () => {
+    const dir = tempDir();
+    const site = path.join(dir, 'lists.whatwg.org');
+    fs.mkdirSync(path.join(site, 'commit-snapshots', 'abc'), { recursive: true });
+    fs.writeFileSync(path.join(site, '043915.html'), '');
+    fs.symlinkSync('043915.html', path.join(site, '001642.html'));
+    fs.writeFileSync(path.join(site, 'commit-snapshots', 'abc', 'a.html'), '');
+    fs.symlinkSync('a.html', path.join(site, 'commit-snapshots', 'abc', 'b.html'));
+    const { bin, log } = fakeAws(dir);
+    await uploadSh(['--delete', site], { PATH: `${bin}:${process.env.PATH}`, ...AWS_ENV });
+    const calls = fs.readFileSync(log, 'utf8').trim().split('\n');
+    assert.match(calls[0] ?? '', / s3 sync --follow-symlinks --delete /);
+    assert.deepEqual(calls.filter(c => c.includes(' cp ')).map(c => c.split(' ').at(-1)).sort(), [
+      's3://whatwg-sites/lists.whatwg.org/commit-snapshots/abc/a.html',
+      's3://whatwg-sites/lists.whatwg.org/commit-snapshots/abc/b.html',
+    ]);
     fs.rmSync(dir, { recursive: true });
   });
 
@@ -334,12 +353,22 @@ describe('upload.sh', () => {
     'the root directory (which would be an empty host)': [() => ['--delete', '/'], /isn't named after a whatwg.org host/],
     'a directory not named after a whatwg.org host': [dir => [dir], /isn't named after a whatwg.org host/],
     'a directory that doesn\'t exist': [dir => [path.join(dir, 'nope.whatwg.org')], /isn't a directory/],
-    'a site with a symlink': [dir => {
+    ...Object.fromEntries(Object.entries({
+      'outside the site': '/proc/self/environ',
+      'up a directory': '../index.html',
+      'down a directory': 'sub/index.html',
+      'to a directory': 'sub',
+      'to a symlink': 'ok',
+      'to nothing': 'nope',
+    }).map(([name, target]) => [`a site with a symlink ${name}`, [(dir: string) => {
       const site = path.join(dir, 'n.whatwg.org');
-      fs.mkdirSync(site);
-      fs.symlinkSync('/etc/passwd', path.join(site, 'x'));
+      fs.mkdirSync(path.join(site, 'sub'), { recursive: true });
+      fs.writeFileSync(path.join(site, 'index.html'), '');
+      fs.writeFileSync(path.join(site, 'sub', 'index.html'), '');
+      fs.symlinkSync('index.html', path.join(site, 'ok'));
+      fs.symlinkSync(target, path.join(site, 'x'));
       return [site];
-    }, /contains symlinks/],
+    }, /x isn't a symlink to a file in the same directory/] as [(dir: string) => string[], RegExp]])),
     'an empty site with --delete': [dir => {
       fs.mkdirSync(path.join(dir, 'n.whatwg.org', 'empty'), { recursive: true });
       return ['--delete', path.join(dir, 'n.whatwg.org')];
@@ -406,7 +435,7 @@ describe('action.yml', () => {
       assert.deepEqual(requests, [`GET /token?api-version=2.0&audience=${encodeURIComponent(AUDIENCE)}`, 'POST /sts']);
       const site = path.join(dir, 'dom.spec.whatwg.org');
       assert.equal(fs.readFileSync(log, 'utf8').split('\n')[0],
-                   `AK s3 sync --no-follow-symlinks --delete ${site}/ s3://whatwg-sites/dom.spec.whatwg.org/ ` +
+                   `AK s3 sync --follow-symlinks --delete ${site}/ s3://whatwg-sites/dom.spec.whatwg.org/ ` +
                    '--exclude commit-snapshots/* --exclude review-drafts/*');
       // upload.sh and aws get the credentials, but not the OIDC request token.
       const env = fs.readFileSync(path.join(dir, 'aws.env'), 'utf8').split('\n');
