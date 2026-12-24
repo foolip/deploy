@@ -18,12 +18,13 @@ runs:
   using: composite
   steps:
   # Pinned, as it runs in the deploy job (Dependabot updates it). The runner's
-  # own Node (20.11 or later) runs dist/, so nothing else is installed here.
+  # own Node (22.18 or later, which strips TypeScript's types by itself) runs
+  # action/ as it is, so nothing is installed or compiled here.
   - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
     with:
       name: ${{ inputs.artifact }}
       path: ${{ runner.temp }}/whatwg-deploy/artifact
   - shell: bash
-    run: node "$GITHUB_ACTION_PATH/dist/index.js"
+    run: node --disable-warning=ExperimentalWarning "$GITHUB_ACTION_PATH/action/index.ts"
     env:
       ARTIFACT: ${{ runner.temp }}/whatwg-deploy/artifact

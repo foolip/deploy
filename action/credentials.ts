@@ -3,8 +3,8 @@
 // Worker itself.
 //
 // Only Node's built-in modules may be used in action/: the action runs from
-// the repository as checked out, without node_modules. tsc compiles it into
-// ../dist/, which is committed (npm run build:action).
+// the repository as checked out, without node_modules, with the runner's Node
+// stripping the types.
 
 import type { CredentialsResponse, ErrorResponse } from './protocol.d.ts';
 

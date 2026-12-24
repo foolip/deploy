@@ -1,6 +1,6 @@
 // Type checking for everything (npm run typecheck). Node runs the .ts files
-// directly by stripping the types, so only syntax that can be erased is
-// allowed. The action is compiled separately, see tsconfig.action.json.
+// directly by stripping the types, the action's included, so only syntax that
+// can be erased is allowed. Nothing is compiled.
 {
   "compilerOptions": {
     "target": "es2023",

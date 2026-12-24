@@ -2,8 +2,8 @@ version: 2
 updates:
 # A cooldown, so that a version is only picked up once it has been public for
 # a week, by which time a compromised release has usually been caught. Changes
-# to the actions' pins need the same review as a change to dist/: they run in
-# every deploy job.
+# to the actions' pins need the same review as a change to action/: they run
+# in every deploy job.
 - package-ecosystem: npm
   directory: /
   schedule:

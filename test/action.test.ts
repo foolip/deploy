@@ -361,12 +361,12 @@ describe('upload.sh', () => {
 });
 
 describe('action.yml', () => {
-  test('downloads the artifact and runs dist/index.js, which only imports Node built-ins and its own files', () => {
+  test('downloads the artifact and runs action/index.ts, which only imports Node built-ins and its own files', () => {
     const yml = fs.readFileSync(path.join(ROOT, 'action.yml'), 'utf8');
     assert.match(yml, /^ {2}using: composite$/m);
     assert.match(yml, /uses: actions\/download-artifact@/);
-    assert.match(yml, /run: node "\$GITHUB_ACTION_PATH\/dist\/index\.js"/);
-    for (const dir of ['action', 'dist']) {
+    assert.match(yml, /run: node --disable-warning=ExperimentalWarning "\$GITHUB_ACTION_PATH\/action\/index\.ts"/);
+    for (const dir of ['action']) {
       for (const file of fs.readdirSync(path.join(ROOT, dir))) {
         const source = fs.readFileSync(path.join(ROOT, dir, file), 'utf8');
         for (const [, specifier = ''] of source.matchAll(/^import (?!type ).* from '([^']+)';$/gm)) {
@@ -376,7 +376,7 @@ describe('action.yml', () => {
     }
   });
 
-  test('dist/index.js deploys a standard\'s artifact with upload.sh, without $GITHUB_ENV', async () => {
+  test('action/index.ts, run by Node as it is, deploys a standard\'s artifact with upload.sh, without $GITHUB_ENV', async () => {
     // A local stand-in for GitHub's token endpoint and sts, and a fake aws.
     const requests: string[] = [];
     const server = http.createServer((request, response) => {
@@ -392,7 +392,7 @@ describe('action.yml', () => {
       fs.mkdirSync(artifact);
       fs.writeFileSync(path.join(artifact, 'index.html'), '');
       const { bin, log } = fakeAws(dir);
-      const { stdout } = await execFile(process.execPath, [path.join(ROOT, 'dist/index.js')], {
+      const { stdout } = await execFile(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'action/index.ts')], {
         env: {
           PATH: `${bin}:${process.env.PATH}`,
           GITHUB_REPOSITORY: 'whatwg/dom',

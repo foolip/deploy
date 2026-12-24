@@ -15,16 +15,11 @@ jobs:
       contents: read
     steps:
     - uses: actions/checkout@v6
-    - uses: actions/setup-node@v4
-      with:
-        node-version-file: .node-version
+    # The runner's own Node, which is also what runs the action in deploy jobs.
+    - run: node --version
     - run: shellcheck upload.sh
     - run: npm ci
     - run: npm run typecheck
-    - name: Check that dist/ matches action/
-      run: |
-        npm run build:action
-        git diff --exit-code dist/ || { echo "dist/ is out of date: run npm run build:action and commit it" >&2; exit 1; }
     - run: npm test
     - name: Bundle with wrangler (dry run)
       run: npm run build

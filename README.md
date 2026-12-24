@@ -123,9 +123,7 @@ whatwg.org) is what makes "deployed" mean "reviewed". The same goes for this
 repository's `main`, which decides who gets credentials: workflows use the
 action from it, and only it may deploy the Worker. Only the organization's
 admins have write access here, and `main` is protected with a ruleset:
-pull requests with a review, no force pushes, and the `Test` check required
-(it fails if the committed `dist/`, which is what GitHub runs, doesn't match
-`action/`).
+pull requests with a review, no force pushes, and the `Test` check required.
 
 Two things that a `main`-only rule doesn't stop, which the environment's
 required reviewers do: anyone with write access can re-run an old `push` run,
@@ -152,17 +150,16 @@ cover every directory in the artifact before uploading anything.
 npm ci
 npm test               # the Worker, the action and upload.sh, without network access
 npm run typecheck      # tsc, for everything
-npm run build:action   # compiles action/ into dist/, which is committed
 npm run build          # bundles the Worker (dry run)
 ```
 
 Everything is TypeScript, limited to syntax that can be erased: Node (22.18
 and later) runs the `.ts` files directly, and wrangler bundles the Worker from
-them. The action is the exception: GitHub runs it from the repository as
-checked out, with the runner's Node (20.11 or later) and without
-`node_modules`, so `action/` is
-compiled into `dist/` (committed, and CI fails if it's out of date), and may
-only import Node's built-in modules (a test checks this). jose and wrangler
+them. The action runs from the repository as checked
+out, with the runner's own Node (22.23 on `ubuntu-24.04`; it refuses anything
+before 22.18) and without `node_modules`, so `action/` may only import Node's
+built-in modules (a test checks this), and deploy jobs need `ubuntu-24.04` or
+later. CI tests with the runner's Node too. jose and wrangler
 are only needed for the Worker and the tests.
 
 ## Setup

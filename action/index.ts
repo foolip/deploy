@@ -1,6 +1,5 @@
-// Entry point of the action (see ../action.yml, which runs the compiled
-// ../dist/index.js with the runner's Node after downloading the build
-// artifact).
+// Entry point of the action (see ../action.yml, which runs it with the
+// runner's Node after downloading the build artifact).
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -22,7 +21,9 @@ function escape(text: string): string {
 try {
   console.log(`Running on Node ${process.versions.node}`);
   const [major = 0, minor = 0] = process.versions.node.split('.').map(Number);
-  if (major < 20 || (major === 20 && minor < 11)) throw new Error(`Node ${process.versions.node} is too old, 20.11 is needed`);
+  // 22.18 is the first to strip types by default; this file wouldn't even
+  // parse on older versions, but the message is for those that do.
+  if (major < 22 || (major === 22 && minor < 18)) throw new Error(`Node ${process.versions.node} is too old, 22.18 is needed`);
   const artifact = process.env.ARTIFACT;
   if (!artifact) throw new Error('ARTIFACT isn\'t set');
   await deploy(artifact, {
