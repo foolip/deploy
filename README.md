@@ -92,13 +92,14 @@ points to, and is only allowed to a regular file in its own directory (the
 lists.whatwg.org archive has those).
 
 The `production` environment's rules decide whether the deploy job runs at
-all: only from `main`, and only once a required reviewer approves it.
-Reviewers may approve deploys of their own changes (an editor merging their
-own pull request approves its deploy too), but administrators can't bypass
-the rules, which is GitHub's default. spec-factory's
-`factory.py --update-settings` sets it up for the standards, with their
-editors as reviewers; whatwg/whatwg.org's is set up by hand, with the
-organization's admins as reviewers. The `if:` limits the job to pushes to
+all: only from `main`, and only once a required reviewer approves it, and
+administrators can't bypass the rules, which is GitHub's default.
+spec-factory's `factory.py --update-settings` sets it up for the standards,
+with their editors as reviewers, who may approve deploys of their own changes
+(an editor merging their own pull request approves its deploy too).
+whatwg/whatwg.org's is set up by hand, with the organization's admins as
+reviewers and "Prevent self-review" on, so that another admin approves each
+of its deploys, including those for whatwg/sg changes. The `if:` limits the job to pushes to
 `main` (for whatwg/whatwg.org, also `repository_dispatch`), which is all sts
 accepts, so that pull requests and manual runs skip it instead of failing.
 
