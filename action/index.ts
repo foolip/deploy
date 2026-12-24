@@ -19,7 +19,6 @@ function escape(text: string): string {
 }
 
 try {
-  console.log(`Running on Node ${process.versions.node}`);
   const [major = 0, minor = 0] = process.versions.node.split('.').map(Number);
   // 22.18 is the first to strip types by default; this file wouldn't even
   // parse on older versions, but the message is for those that do.
