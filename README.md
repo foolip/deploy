@@ -175,6 +175,54 @@ where the property disagrees with whatwg/sg's `db.json`, or where two
 repositories have the same value. The action checks that the credentials
 cover every directory in the artifact before uploading anything.
 
+## Changing this repository
+
+Every deploy runs the action from `main` (`uses: whatwg/deploy@main`), and
+the `sts` Worker is deployed from `main` by Workers Builds, so a change here
+takes effect everywhere on the next deploy. That's deliberate: a fix, or
+moving sts to `sts.whatwg.org`, is one change here rather than one in every
+repository. Pinning the action to a commit would mean a Dependabot pull
+request in every repository for each change. So `main` is guarded instead:
+
+- Only the organization's admins have write access.
+- `main` is protected: changes go through pull requests with a review, no
+  force pushes, and the `Test` check required, which also gates the Workers
+  Builds deploy of sts (its build command runs the tests).
+- The action pins the one action it uses (`actions/download-artifact`) to a
+  commit, and Dependabot updates it after a week's cooldown.
+
+To roll back, revert the change on `main`. The next deploy uses the reverted
+action, and Workers Builds redeploys sts. For sts, going back to its previous
+version (`npx wrangler rollback`, or the Worker's Deployments in the
+dashboard) is quicker.
+
+## Incidents
+
+If credentials or a deploy may have been misused:
+
+1. **Stop new credentials.** Delete sts's `API_TOKEN` secret
+   (`npx wrangler secret delete API_TOKEN`). sts then fails every request, so
+   every deploy fails, until the secret is set again.
+2. **Revoke what was issued.** Revoke the parent R2 token in the Cloudflare
+   dashboard (R2 → Manage API tokens). Every temporary credential derived
+   from it stops working at once; without this, they stay valid for up to
+   their lifetime (15 minutes, an hour for whatwg/whatwg.org). Create a new
+   parent token and set `API_TOKEN` and `PARENT_ACCESS_KEY_ID` to it when
+   resuming.
+3. **Find what changed.** Each deploy's log in GitHub Actions lists every
+   file it uploaded and deleted. R2 itself has no history: what was
+   overwritten or deleted is gone (see the backups question in whatwg/misc-server).
+4. **Restore.** Almost everything in the bucket is built from git, so
+   re-running the latest deploy of a site's `main` (with the environment's
+   approval) uploads it again and, with `--delete`, removes anything else.
+   Re-running an older run deploys that older commit. Commit snapshots and
+   review drafts can't have been overwritten or deleted (the lock rules), but
+   files added under them are locked too; removing those needs the lock rule
+   disabled briefly by an account admin. What no repository builds (such as
+   books.idea.whatwg.org and figures.idea.whatwg.org) can only come from a
+   copy kept elsewhere. The Worker caches responses for a minute and listings
+   for five, so a restore shows up within that time.
+
 ## Development
 
 ```sh
