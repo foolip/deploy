@@ -10,7 +10,7 @@ const ENV = {
   API_TOKEN: 'api-token',
   PARENT_ACCESS_KEY_ID: 'parent',
   BUCKET: 'whatwg-sites',
-  AUDIENCE: 'whatwg-sites',
+  AUDIENCE: 'https://sts.whatwg.workers.dev',
   TTL_SECONDS: '900',
   SITE_TTL_SECONDS: '3600',
 };
@@ -55,7 +55,7 @@ interface SignOptions {
 }
 
 async function sign(payload: Record<string, unknown>, options: SignOptions = {}): Promise<string> {
-  const { signingKey = key.privateKey, issuer = ISSUER, audience = 'whatwg-sites' } = options;
+  const { signingKey = key.privateKey, issuer = ISSUER, audience = 'https://sts.whatwg.workers.dev' } = options;
   const iat = options.iat ?? Math.floor(Date.now() / 1000);
   const exp = options.exp ?? iat + 300;
   const alg = 'RS256';
@@ -221,6 +221,8 @@ describe('refuses', () => {
     'another issuer': { issuer: 'https://evil.example' },
     'no issuer': { issuer: null },
     'another audience': { audience: 'sts.amazonaws.com' },
+    'the audience of another address': { audience: 'https://sts.whatwg.org' },
+    'the old fixed audience': { audience: 'whatwg-sites' },
     'no audience': { audience: null },
     'an expired token': { iat: Math.floor(Date.now() / 1000) - 600, exp: Math.floor(Date.now() / 1000) - 300 },
     'an old token': { iat: Math.floor(Date.now() / 1000) - 3600, exp: Math.floor(Date.now() / 1000) + 300 },
@@ -238,7 +240,7 @@ describe('refuses', () => {
     const { calls, request } = setup();
     const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
     const now = Math.floor(Date.now() / 1000);
-    const token = `${b64({ alg: 'none' })}.${b64({ ...claims(), iss: ISSUER, aud: 'whatwg-sites', iat: now, exp: now + 300 })}.`;
+    const token = `${b64({ alg: 'none' })}.${b64({ ...claims(), iss: ISSUER, aud: 'https://sts.whatwg.workers.dev', iat: now, exp: now + 300 })}.`;
     assert.equal((await request(token)).status, 401);
     assert.equal(calls.length, 0);
   });
@@ -247,7 +249,7 @@ describe('refuses', () => {
     const { calls, request } = setup();
     const [header, , signature] = (await sign(claims({ repository: 'evil/x', repository_owner: 'evil' }))).split('.');
     const now = Math.floor(Date.now() / 1000);
-    const payload = Buffer.from(JSON.stringify({ ...claims(), iss: ISSUER, aud: 'whatwg-sites', iat: now, exp: now + 300 })).toString('base64url');
+    const payload = Buffer.from(JSON.stringify({ ...claims(), iss: ISSUER, aud: 'https://sts.whatwg.workers.dev', iat: now, exp: now + 300 })).toString('base64url');
     assert.equal((await request(`${header}.${payload}.${signature}`)).status, 401);
     assert.equal(calls.length, 0);
   });

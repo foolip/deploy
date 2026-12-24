@@ -5,9 +5,12 @@
 // Only Node's built-in modules may be used in action/: the action runs from
 // the repository as checked out, without node_modules. tsc compiles it into
 // ../dist/, which is committed (npm run build:action).
-export const AUDIENCE = 'whatwg-sites'; // Must match AUDIENCE in wrangler.jsonc.
 // Moves to https://sts.whatwg.org/ once the whatwg.org zone is on Cloudflare.
 export const DEFAULT_URL = 'https://sts.whatwg.workers.dev/';
+// The tokens are for the Worker at that address and no other, so that they
+// can't be used anywhere else, including at an old address after a move.
+// Must match AUDIENCE in wrangler.jsonc.
+export const AUDIENCE = new URL(DEFAULT_URL).origin;
 const FIELDS = ['accessKeyId', 'secretAccessKey', 'sessionToken', 'endpoint'];
 const TIMEOUT_MS = 30_000;
 export class ActionError extends Error {

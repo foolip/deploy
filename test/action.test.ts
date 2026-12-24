@@ -183,7 +183,7 @@ describe('deploy, with the Worker', () => {
       log: () => {},
     };
     const env = { ACCOUNT_ID: '0123456789abcdef0123456789abcdef', API_TOKEN: 'api', PARENT_ACCESS_KEY_ID: 'parent',
-                  BUCKET: 'whatwg-sites', AUDIENCE: 'whatwg-sites', TTL_SECONDS: '900', SITE_TTL_SECONDS: '3600' };
+                  BUCKET: 'whatwg-sites', AUDIENCE, TTL_SECONDS: '900', SITE_TTL_SECONDS: '3600' };
     const { deps } = fakes({
       env: { GITHUB_REPOSITORY: repository }, token: githubToken(repository, overrides),
       sts: request => handle(request, env, workerDeps),
@@ -256,7 +256,7 @@ describe('deploy, with the Worker', () => {
 // A fake `aws` that logs its arguments and the credentials it got. Listing
 // keys answers as if R2 had the keys in `existing` (tab-separated, like the
 // real one), or "None".
-function fakeAws(dir: string, existing: string[] = []): { bin: string; log: string } {
+function fakeAws(dir: string, existing: string[] = [], { failListing = false } = {}): { bin: string; log: string } {
   const bin = path.join(dir, 'bin');
   const log = path.join(dir, 'aws.log');
   fs.mkdirSync(bin);
@@ -265,6 +265,7 @@ function fakeAws(dir: string, existing: string[] = []): { bin: string; log: stri
 echo "$AWS_ACCESS_KEY_ID $*" >> "${log}"
 env | cut -d= -f1 | sort > "${path.join(dir, 'aws.env')}"
 if [[ "$1 $2" == "s3api list-objects-v2" ]]; then
+  ${failListing ? 'echo "An error occurred (AccessDenied)" >&2; exit 255' : ''}
   KEYS=$(grep -F -- "$6" "${path.join(dir, 'existing')}" | paste -sd '\t')
   echo "\${KEYS:-None}"
 fi
@@ -314,6 +315,17 @@ describe('upload.sh', () => {
     const { bin, log } = fakeAws(dir, ['dom.spec.whatwg.org/review-drafts/2026-01.html']);
     await uploadSh([site], { PATH: `${bin}:${process.env.PATH}`, ...AWS_ENV });
     assert.ok(fs.readFileSync(log, 'utf8').includes(' cp --no-follow-symlinks '));
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  test('fails, without uploading the snapshot, when R2 can\'t be listed', async () => {
+    const dir = tempDir();
+    const site = path.join(dir, 'dom.spec.whatwg.org');
+    fs.mkdirSync(path.join(site, 'commit-snapshots', 'abc'), { recursive: true });
+    fs.writeFileSync(path.join(site, 'commit-snapshots', 'abc', 'index.html'), '');
+    const { bin, log } = fakeAws(dir, [], { failListing: true });
+    await assert.rejects(uploadSh([site], { PATH: `${bin}:${process.env.PATH}`, ...AWS_ENV }), /couldn't list/);
+    assert.ok(!fs.readFileSync(log, 'utf8').includes(' cp '));
     fs.rmSync(dir, { recursive: true });
   });
 
@@ -391,7 +403,7 @@ describe('action.yml', () => {
         },
       });
       assert.match(stdout, /::add-mask::oidc-token\n::add-mask::SK\n::add-mask::ST\n/);
-      assert.deepEqual(requests, ['GET /token?api-version=2.0&audience=whatwg-sites', 'POST /sts']);
+      assert.deepEqual(requests, [`GET /token?api-version=2.0&audience=${encodeURIComponent(AUDIENCE)}`, 'POST /sts']);
       const site = path.join(dir, 'dom.spec.whatwg.org');
       assert.equal(fs.readFileSync(log, 'utf8').split('\n')[0],
                    `AK s3 sync --no-follow-symlinks --delete ${site}/ s3://whatwg-sites/dom.spec.whatwg.org/ ` +

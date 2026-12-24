@@ -57,10 +57,15 @@ for DIR in "$@"; do
     fi
 done
 
-# The keys under a prefix in the bucket, one per line.
+# The keys under a prefix in the bucket, one per line. A failed listing fails
+# the upload: it must never look like "nothing there yet".
 existing_keys() {
-    aws s3api list-objects-v2 --bucket "$BUCKET" --prefix "$1" \
-        --query 'Contents[].Key' --output text | tr '\t' '\n' | grep -vx 'None' || true
+    local KEYS
+    KEYS=$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix "$1" --query 'Contents[].Key' --output text) ||
+        return 1
+    if [[ "$KEYS" != "None" ]]; then
+        tr '\t' '\n' <<<"$KEYS"
+    fi
 }
 
 for DIR in "$@"; do
@@ -76,7 +81,7 @@ for DIR in "$@"; do
         else
             PREFIX="$HOST/$RELATIVE"
         fi
-        EXISTING=$(existing_keys "$PREFIX")
+        EXISTING=$(existing_keys "$PREFIX") || fail "couldn't list s3://$BUCKET/$PREFIX"
         UPLOADED=0
         SKIPPED=0
         while IFS= read -r -d '' FILE; do

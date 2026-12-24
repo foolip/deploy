@@ -234,4 +234,9 @@ To be verified on the real account, before going live:
   source is another key);
 - what the token's claims look like for a real `push` and
   `repository_dispatch` run: `repo_property_site`, `environment` and
-  `job_workflow_ref`.
+  `job_workflow_ref`. If `job_workflow_ref` is always there, make sts require
+  it (it's only checked when present);
+- that prefix-scoped credentials can't list or read other prefixes either;
+- that the `site` property has no default value, and isn't copied to forks or
+  to repositories created from a template (spec-factory's `--check-settings
+  --all` reports any repository with a value it shouldn't have).

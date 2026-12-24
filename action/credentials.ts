@@ -8,9 +8,12 @@
 
 import type { CredentialsResponse, ErrorResponse } from './protocol.d.ts';
 
-export const AUDIENCE = 'whatwg-sites'; // Must match AUDIENCE in wrangler.jsonc.
 // Moves to https://sts.whatwg.org/ once the whatwg.org zone is on Cloudflare.
 export const DEFAULT_URL = 'https://sts.whatwg.workers.dev/';
+// The tokens are for the Worker at that address and no other, so that they
+// can't be used anywhere else, including at an old address after a move.
+// Must match AUDIENCE in wrangler.jsonc.
+export const AUDIENCE = new URL(DEFAULT_URL).origin;
 const FIELDS = ['accessKeyId', 'secretAccessKey', 'sessionToken', 'endpoint'] as const;
 const TIMEOUT_MS = 30_000;
 

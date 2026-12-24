@@ -14,7 +14,8 @@
   // Served at https://sts.whatwg.workers.dev/ for now. Once the whatwg.org
   // zone is on Cloudflare, it moves to https://sts.whatwg.org/: add
   // { "pattern": "sts.whatwg.org", "custom_domain": true } to routes, change
-  // DEFAULT_URL in action/credentials.ts, and then set workers_dev to false.
+  // DEFAULT_URL in action/credentials.ts and AUDIENCE below, and then set
+  // workers_dev to false.
   "name": "sts",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
@@ -26,8 +27,10 @@
   "routes": [],
   "vars": {
     "BUCKET": "whatwg-sites",
-    // Must match AUDIENCE in action/credentials.ts.
-    "AUDIENCE": "whatwg-sites",
+    // The Worker's own origin, which the action asks GitHub for (AUDIENCE in
+    // action/credentials.ts). Changes with the address, together with
+    // DEFAULT_URL there.
+    "AUDIENCE": "https://sts.whatwg.workers.dev",
     // How long credentials last, in seconds: long enough for the upload, which
     // starts right after they're issued. Standards upload in minutes;
     // whatwg/whatwg.org syncs ~88k files.
