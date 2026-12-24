@@ -25,6 +25,6 @@ runs:
       name: ${{ inputs.artifact }}
       path: ${{ runner.temp }}/whatwg-deploy/artifact
   - shell: bash
-    run: node --disable-warning=ExperimentalWarning "$GITHUB_ACTION_PATH/action/index.ts"
+    run: node "$GITHUB_ACTION_PATH/action/index.ts"
     env:
       ARTIFACT: ${{ runner.temp }}/whatwg-deploy/artifact

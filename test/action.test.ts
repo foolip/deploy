@@ -365,7 +365,7 @@ describe('action.yml', () => {
     const yml = fs.readFileSync(path.join(ROOT, 'action.yml'), 'utf8');
     assert.match(yml, /^ {2}using: composite$/m);
     assert.match(yml, /uses: actions\/download-artifact@/);
-    assert.match(yml, /run: node --disable-warning=ExperimentalWarning "\$GITHUB_ACTION_PATH\/action\/index\.ts"/);
+    assert.match(yml, /run: node "\$GITHUB_ACTION_PATH\/action\/index\.ts"/);
     for (const dir of ['action']) {
       for (const file of fs.readdirSync(path.join(ROOT, dir))) {
         const source = fs.readFileSync(path.join(ROOT, dir, file), 'utf8');
@@ -392,7 +392,7 @@ describe('action.yml', () => {
       fs.mkdirSync(artifact);
       fs.writeFileSync(path.join(artifact, 'index.html'), '');
       const { bin, log } = fakeAws(dir);
-      const { stdout } = await execFile(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'action/index.ts')], {
+      const { stdout } = await execFile(process.execPath, [path.join(ROOT, 'action/index.ts')], {
         env: {
           PATH: `${bin}:${process.env.PATH}`,
           GITHUB_REPOSITORY: 'whatwg/dom',
