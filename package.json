@@ -12,6 +12,6 @@
     "@types/node": "24.19.5",
     "jose": "6.3.1",
     "typescript": "7.1.2",
-    "wrangler": "4.176.2"
+    "wrangler": "4.177.0"
   }
 }
